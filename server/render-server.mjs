@@ -8,7 +8,7 @@ import {createHandler} from '../dist/server/index.js';
 const derive=promisify(scrypt);
 const COOKIE='harledy_session', TTL=8*60*60;
 const headers={
- 'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
+ 'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin',
  'Content-Security-Policy':"default-src 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
  'Permissions-Policy':'camera=(), microphone=(), geolocation=()', 'X-Frame-Options':'DENY',
  'X-Robots-Tag':'noindex, nofollow, noarchive'
@@ -42,7 +42,7 @@ export function createRenderServer({origin,adminUser,adminPassword,sessionSecret
   const authorized=signedIn(req);
   if(u.pathname==='/login'){
    if(req.method==='GET')return authorized?send(res,303,'','text/plain',{Location:'/'}):send(res,200,loginPage(),'text/html; charset=utf-8');
-   if(req.method!=='POST'||req.headers.origin!==base||!String(req.headers['content-type']||'').startsWith('application/x-www-form-urlencoded'))return send(res,403,'Forbidden');
+   if(req.method!=='POST'||req.headers.origin!==base||!String(req.headers['content-type']||'').startsWith('application/x-www-form-urlencoded'))return send(res,403,loginPage('Запрос на вход отклонён. Открой кабинет напрямую по HTTPS и повтори попытку.'),'text/html; charset=utf-8');
    const t=Date.now();attempts=attempts.filter(a=>t-a<60000);
    if(attempts.length>=5||loginBusy>=2)return send(res,429,loginPage('Слишком много попыток. Повтори через минуту.'),'text/html; charset=utf-8',{'Retry-After':'60'});
    attempts.push(t);let body=await readBody(req,8192);const form=new URLSearchParams(body.toString('utf8'));let name=form.get('username')||'',password=form.get('password')||'';if(name.length>150||password.length>256)return send(res,401,loginPage('Неверные учётные данные.'),'text/html; charset=utf-8');
@@ -69,7 +69,7 @@ export function createRenderServer({origin,adminUser,adminPassword,sessionSecret
   const request=new Request(base+u.pathname+u.search,{method:req.method,headers:h,...(body?{body}:{}),signal:controller.signal});
   const r=await worker.fetch(request,{IISHKO_API_KEY:iishkoKey});
   let out=Buffer.from(await r.arrayBuffer());if(authorized&&u.pathname==='/'&&req.method==='GET'){out=Buffer.from(out.toString('utf8').replace('<body>','<body data-auth="render">'))}
-  const rh=Object.fromEntries(r.headers);delete rh['content-length'];const csp=String(rh['content-security-policy']||headers['Content-Security-Policy']).replace(/frame-ancestors[^;]*/,"frame-ancestors 'none'");
+  const rh=Object.fromEntries(r.headers);delete rh['content-length'];delete rh['referrer-policy'];const csp=String(rh['content-security-policy']||headers['Content-Security-Policy']).replace(/frame-ancestors[^;]*/,"frame-ancestors 'none'");
   res.writeHead(r.status,{...headers,...rh,'Content-Security-Policy':csp,'X-Frame-Options':'DENY','Strict-Transport-Security':'max-age=31536000'});res.end(out);
  }catch(e){if(!res.headersSent)send(res,e.status===413?413:500,e.status===413?'Request too large':'Server error');else res.end()}});
  server.requestTimeout=60000;server.headersTimeout=10000;server.keepAliveTimeout=5000;return server;

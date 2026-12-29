@@ -12,12 +12,13 @@ test('Render login, forged identity, provider access, cookies, CSRF and logout',
  let r=await q('/healthz');assert.equal(r.status,200);
  r=await q('/');assert.equal(r.status,303);assert.equal(r.headers.get('location'),'/login');
  r=await q('/api/models',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','oai-authenticated-user-id':'spoof'},body:'{}'});assert.equal(r.status,401);assert.equal(upstreamCalls,0);
- r=await q('/login');assert.equal(r.status,200);assert.match(await r.text(),/Подтвердить вход/);
+ r=await q('/login');assert.equal(r.status,200);assert.equal(r.headers.get('referrer-policy'),'same-origin');assert.match(await r.text(),/Подтвердить вход/);
  const form=new URLSearchParams({username,password});
- r=await q('/login',{method:'POST',headers:{Origin:'https://other.test','Content-Type':'application/x-www-form-urlencoded'},body:form});assert.equal(r.status,403);
+ r=await q('/login',{method:'POST',headers:{Origin:'https://other.test','Content-Type':'application/x-www-form-urlencoded'},body:form});assert.equal(r.status,403);assert.match(await r.text(),/Запрос на вход отклонён/);
+ for(const missingOrNull of [{}, {Origin:'null'}]){r=await q('/login',{method:'POST',headers:{...missingOrNull,'Content-Type':'application/x-www-form-urlencoded'},body:form});assert.equal(r.status,403);assert.equal(r.headers.get('set-cookie'),null);}
  r=await q('/login',{method:'POST',headers:{Origin:origin,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({username,password:'bad-value'})});assert.equal(r.status,401);
  r=await q('/login',{method:'POST',headers:{Origin:origin,'Content-Type':'application/x-www-form-urlencoded'},body:form});assert.equal(r.status,303);let cookie=r.headers.get('set-cookie');assert.match(cookie,/HttpOnly/);assert.match(cookie,/SameSite=Strict/);assert.match(cookie,/Secure/);let session=cookie.split(';')[0];
- r=await q('/',{headers:{Cookie:session}});assert.equal(r.status,200);assert.match(await r.text(),/data-auth="render"/);
+ r=await q('/',{headers:{Cookie:session}});assert.equal(r.status,200);assert.equal(r.headers.get('referrer-policy'),'same-origin');assert.match(await r.text(),/data-auth="render"/);
  r=await q('/api/models',{method:'POST',headers:{Cookie:session,Origin:origin,'Content-Type':'application/json'},body:'{}'});assert.equal(r.status,200);assert.deepEqual(await r.json(),{models:['demo-code']});assert.equal(upstreamCalls,1);
  r=await q('/api/models',{method:'POST',headers:{Cookie:session,Origin:'https://other.test','Content-Type':'application/json'},body:'{}'});assert.equal(r.status,403);assert.equal(upstreamCalls,1);
  r=await q('/logout',{method:'POST',headers:{Cookie:session,Origin:origin}});assert.equal(r.status,303);
