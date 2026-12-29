@@ -1,0 +1,10 @@
+import {readFile,writeFile,mkdir,copyFile,rm} from 'node:fs/promises';
+const root=new URL('../',import.meta.url);
+const dist=new URL('dist/',root);
+await rm(dist,{recursive:true,force:true});
+await mkdir(new URL('server/',dist),{recursive:true});
+await mkdir(new URL('.openai/',dist),{recursive:true});
+const files=await Promise.all(['ui/index.html','ui/style.css','ui/app.js','ui/mascot.svg','ui/mascot-login.svg','worker/index.js'].map(p=>readFile(new URL(p,root),'utf8')));
+await writeFile(new URL('server/index.js',dist),['PAGE','STYLE','APP','MASCOT','MASCOT_LOGIN'].map((v,i)=>'const '+v+' = '+JSON.stringify(files[i])+';').join('\n')+'\n'+files[5]);
+try{await copyFile(new URL('.openai/hosting.json',root),new URL('.openai/hosting.json',dist));}catch(e){if(e.code!=='ENOENT')throw e} // Render source export has no Site manifest.
+console.log('Compiled Harledy Worker');

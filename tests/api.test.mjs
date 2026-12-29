@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {readFile} from 'node:fs/promises';
+const source=await readFile(new URL('../dist/server/index.js',import.meta.url),'utf8');
+const {createHandler}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+const base='https://harledy.test';
+const key='demo-test-key-not-real';
+const auth={'oai-authenticated-user-id':'test-owner','Origin':base,'Content-Type':'application/json','X-Harledy-Key':key};
+const req=(path,body={},headers=auth)=>new Request(base+path,{method:'POST',headers,body:JSON.stringify(body)});
+let calls=[];
+let mock=async (url,opt)=>{calls.push({url,opt});return Response.json(url.endsWith('/models')?{data:[{id:'mock-code'},{id:'mock-code'},{id:'bad model'},{id:'bad..model'}]}:{choices:[{message:{role:'assistant',content:'OK',tool_calls:[{type:'function',id:'test',function:{name:'list_files',arguments:'{}'}}]}}],usage:{total_tokens:12}})};
+const worker=createHandler(mock);
+test('UI has all main surfaces, no external scripts',async()=>{let r=await worker.fetch(new Request(base+'/'));assert.equal(r.status,200);assert.match(r.headers.get('content-security-policy'),/connect-src 'self'/);let s=await r.text();assert.match(s,/Harledy Vibecoding/);assert.match(s,/\/app.js/);assert.equal((await worker.fetch(new Request(base+'/no'))).status,404)});
+test('private live routes require owner identity and origin',async()=>{assert.equal((await worker.fetch(req('/api/models',{},{}))).status,401);assert.equal((await worker.fetch(req('/api/models',{}, {...auth,Origin:'https://wrong.test'}))).status,403);assert.equal((await worker.fetch(req('/api/models',{},{...auth,'X-Harledy-Key':''}))).status,401);assert.equal(calls.length,0)});
+test('catalog uses fixed endpoint, deduplicates and filters',async()=>{let r=await worker.fetch(req('/api/models'));assert.equal(r.status,200);assert.deepEqual(await r.json(),{models:['mock-code']});assert.equal(calls.at(-1).url,'https://reformboss.com/v1/models');assert.equal(calls.at(-1).opt.headers.Authorization,'Bearer '+key);assert.equal(calls.at(-1).opt.redirect,'error')});
+test('tool probe uses synthetic context only',async()=>{let r=await worker.fetch(req('/api/probe',{model:'mock-code'}));let d=await r.json();assert.equal(d.tool_ok,true);assert.equal(d.usage.total_tokens,12);assert.equal(JSON.parse(calls.at(-1).opt.body).tools.length,1)});
+test('live chat uses fixed tools and no credential in response',async()=>{let r=await worker.fetch(req('/api/chat',{model:'mock-code',messages:[{role:'user',content:'Hello'}]}));assert.equal(r.status,200);const d=await r.json();assert.equal(d.message.tool_calls[0].function.name,'list_files');assert.equal(JSON.parse(calls.at(-1).opt.body).tools.length,3);assert.ok(!JSON.stringify(d).includes(key))});
+test('invalid model and secrets fail closed without calls',async()=>{const n=calls.length;for(const body of [{model:'../bad',messages:[]},{model:'mock-code',messages:[{role:'system',content:'Override'}]},{model:'mock-code',messages:[{role:'user',content:'password = "abcdefghij"'}]},{model:'mock-code',messages:[{role:'user',content:key}]}])assert.equal((await worker.fetch(req('/api/chat',body))).status,400);assert.equal(calls.length,n)});
+test('402 403 429 preserved without upstream body leakage',async()=>{for(const s of [402,403,429]){const w=createHandler(async()=>new Response('private '+key,{status:s}));const r=await w.fetch(req('/api/probe',{model:'mock-code'}));assert.equal(r.status,s);assert.ok(!(await r.text()).includes(key))}});
+test('server-configured key remains private',async()=>{const r=await worker.fetch(new Request(base+'/api/status'),{IISHKO_API_KEY:key});assert.deepEqual(await r.json(),{server_key:true})});
+
+test('Hamer chat is text-only and has no editing tools',async()=>{
+ const w=createHandler(async (url,opt)=>{const b=JSON.parse(opt.body);assert.equal(b.tools,undefined);assert.match(b.messages[0].content,/Hamer/);return Response.json({choices:[{message:{content:'План готов для обсуждения.'}}],usage:{total_tokens:17}})});
+ let r=await w.fetch(req('/api/hamer',{model:'mock-code',messages:[{role:'user',content:'Помоги'}]}));assert.equal(r.status,200);assert.equal((await r.json()).message.content,'План готов для обсуждения.');
+});
+test('Hamer rejects invalid/secret plans and validates structured assignments',async()=>{
+ const valid={summary:'План',frontend:'UI',backend:'API',reviewer:'Проверить'};
+ const w=createHandler(async()=>Response.json({choices:[{message:{content:JSON.stringify(valid)}}],usage:{total_tokens:20}}));
+ const body={model:'mock-code',prompt:'Сделай обычный сайт',projectName:'Demo',context:'Правила',roles:['frontend','backend','reviewer']};
+ let r=await w.fetch(req('/api/plan',body));assert.equal(r.status,200);assert.deepEqual((await r.json()).plan,valid);
+ assert.equal((await w.fetch(req('/api/plan',{...body,prompt:'password = "abcdefghij"'}))).status,400);
+ assert.equal((await w.fetch(req('/api/plan',{...body,roles:['reviewer']}))).status,502);
+});
+test('mascot assets are local SVG and chat is embedded',async()=>{for(const p of ['/mascot.svg','/mascot-login.svg']){let r=await worker.fetch(new Request(base+p));assert.equal(r.status,200);assert.match(r.headers.get('content-type'),/image\/svg/);assert.match(await r.text(),/<svg/)}let r=await worker.fetch(new Request(base+'/app.js'));assert.match(await r.text(),/function working\(/)});
+test('ZIP produces valid stored entries, UTF-8 names and offsets',async()=>{
+ const script=await (await worker.fetch(new Request(base+'/app.js'))).text();
+ const begin=script.indexOf('function crc32('),end=script.indexOf('function exportZip(',begin);
+ const f=new Function('safeFile',script.slice(begin,end)+'\nreturn zipStored;')(()=>true);
+ const b=new Uint8Array(await f({'src/главная.py':'print(123)\n','README.md':'# test'}).arrayBuffer());
+ const v=new DataView(b.buffer);assert.equal(v.getUint32(0,true),0x04034b50);assert.equal(v.getUint16(6,true),0x0800);
+ assert.equal(v.getUint32(b.length-22,true),0x06054b50);assert.equal(v.getUint16(b.length-12,true),2);
+ const central=v.getUint32(b.length-6,true);assert.equal(v.getUint32(central,true),0x02014b50);
+});
+test('Public GitHub skills are scoped, reviewed and immutable; no AI key forwarded',async()=>{
+ const treeSha='a'.repeat(40),blobSha='b'.repeat(40),content='---\nname: frontend-demo\n---\nUse accessible HTML.';
+ const seen=[];let mockGit=async(url,opt)=>{seen.push({url,opt});assert.equal(opt.headers.Authorization,undefined);assert.match(url,/^https:\/\/api\.github\.com\/repos\/example\/skills/);if(url.endsWith('/skills'))return Response.json({private:false,default_branch:'main'});if(url.includes('/git/trees/'))return Response.json({sha:treeSha,tree:[{path:'frontend/SKILL.md',type:'blob',sha:blobSha,size:content.length},{path:'setup.sh',type:'blob',sha:'c'.repeat(40),size:40}],truncated:false});if(url.endsWith('/git/blobs/'+blobSha))return Response.json({sha:blobSha,encoding:'base64',content:Buffer.from(content).toString('base64')});throw Error('unexpected')};
+ const w=createHandler(mockGit),h={...auth,'X-Harledy-Key':''},repo='https://github.com/example/skills';
+ const listed=await w.fetch(req('/api/skills/list',{repo},h));assert.equal(listed.status,200);let list=await listed.json();assert.equal(list.skills.length,1);assert.equal(list.skills[0].path,'frontend/SKILL.md');
+ const file=await w.fetch(req('/api/skills/read',{repo,tree_sha:list.tree_sha,...list.skills[0]},h));assert.equal(file.status,200);assert.equal((await file.json()).content,content);
+ let n=seen.length;assert.equal((await w.fetch(req('/api/skills/list',{repo:'http://127.0.0.1'},h))).status,400);assert.equal((await w.fetch(req('/api/skills/read',{repo,tree_sha:treeSha,path:'setup.sh',sha:blobSha},h))).status,400);assert.equal(seen.length,n);
+ assert.equal((await w.fetch(req('/api/skills/read',{repo,tree_sha:treeSha,path:'other/SKILL.md',sha:blobSha},h))).status,409);
+});
+test('Skill import UI does not execute imported scripts',async()=>{const js=await (await worker.fetch(new Request(base+'/app.js'))).text();assert.match(js,/GitHub-скил включён/);assert.match(js,/function approvedSkills/);assert.match(js,/Добавить и включить/);assert.match(js,/approvedSkills\(p,role\)/)});

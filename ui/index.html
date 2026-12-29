@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Harledy Vibecoding</title>
+<meta name="description" content="Персональная станция управления кодовыми агентами">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<div class="boot" id="boot" role="status" aria-label="Загрузка Harledy">
+ <div class="boot-brand">HARLEDY VIBECODING</div>
+ <div class="boot-core"><img src="/mascot.svg" class="boot-mascot" alt="Hamer"><div class="boot-track"><div id="boot-fill"></div></div><div class="boot-label"><span>Загрузка</span><span id="boot-percent">25%</span></div></div>
+ <noscript><p>Для работы Harledy включите JavaScript.</p></noscript>
+</div>
+<div class="shell">
+<aside class="rail">
+ <a class="brand" href="#chat" aria-label="Harledy Vibecoding"><span>HARLEDY<b>VIBECODING</b></span></a>
+ <div id="rail-project" class="rail-project"></div><div class="rail-label">Рабочее пространство</div>
+ <nav id="nav" aria-label="Разделы"></nav>
+ <div class="rail-foot"><div class="connection"><i id="side-dot"></i><div><strong id="side-label">Демо-режим</strong><small>Приватная станция</small></div></div><button class="btn outline wide" data-go="settings">Подключение API</button><span class="version">Harledy OS / 02</span></div>
+</aside>
+<div class="workspace">
+ <header class="top"><div class="crumb"><span>Harledy</span><span>/</span><strong id="crumb">Управление</strong></div><div class="top-actions"><span class="pill" id="mode">Демо</span><button class="icon" id="stopAll" title="Остановить все задачи" aria-label="Остановить все задачи">■</button><button class="btn primary" data-action="new-task">+ Задача</button></div></header>
+ <div id="tabs" class="tabs" aria-label="Открытые рабочие вкладки"></div>
+ <main id="main" tabindex="-1"></main>
+ <footer class="footer"><span>Harledy Vibecoding</span><span id="status-text">Изменения сохраняются на этом устройстве</span></footer>
+</div>
+</div>
+<dialog id="dialog"><form id="form"><div class="modal-head"><h2 id="modal-title"></h2><button type="button" class="icon" id="cancelIcon" aria-label="Закрыть">×</button></div><div id="form-body"></div><div class="actions"><button type="button" id="cancel" class="btn outline">Отмена</button><button class="btn primary" id="submit">Сохранить</button></div></form></dialog>
+<div class="toast" id="toast" role="status" hidden></div>
+</body></html>

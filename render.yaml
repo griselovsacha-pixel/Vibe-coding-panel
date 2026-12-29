@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: harledy-vibecoding
+    runtime: node
+    plan: free
+    buildCommand: npm run build && npm test
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: HARLEDY_ADMIN_USER
+        sync: false
+      - key: HARLEDY_ADMIN_PASSWORD
+        sync: false
+      - key: HARLEDY_SESSION_SECRET
+        generateValue: true
