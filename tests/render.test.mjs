@@ -13,8 +13,37 @@ test('Render login, forged identity, provider access, cookies, CSRF and logout',
  r=await q('/');assert.equal(r.status,303);assert.equal(r.headers.get('location'),'/login');
  r=await q('/api/models',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','oai-authenticated-user-id':'spoof'},body:'{}'});assert.equal(r.status,401);assert.equal(upstreamCalls,0);
  const formType={'Content-Type':'application/x-www-form-urlencoded'};
+ // Browser-native Basic fallback works even if no cookies are retained,
+ // but only after explicit successful login; logout revokes both paths.
+ const basic='Basic '+Buffer.from(username+':'+password).toString('base64');
+ r=await q('/',{headers:{Authorization:basic}});assert.equal(r.status,303);
+ r=await q('/basic-login');assert.equal(r.status,401);assert.match(r.headers.get('www-authenticate'),/^Basic realm=/);
+ r=await q('/basic-login',{headers:{Authorization:'Basic '+Buffer.from(username+':wrong').toString('base64')}});assert.equal(r.status,401);
+ r=await q('/basic-login',{headers:{Authorization:basic}});assert.equal(r.status,303);
+ r=await q('/',{headers:{Authorization:basic}});assert.equal(r.status,200);
+ const basicCsrf=(await r.text()).match(/data-csrf="([^"]+)"/)[1];
+ r=await q('/api/models',{method:'POST',headers:{Authorization:basic,'Content-Type':'application/json'},body:'{}'});assert.equal(r.status,403);
+ r=await q('/api/models',{method:'POST',headers:{Authorization:basic,'X-Harledy-CSRF':basicCsrf,'Content-Type':'application/json',Origin:'null'},body:'{}'});assert.equal(r.status,200);
+ r=await q('/logout',{method:'POST',headers:{Authorization:basic,...formType},body:new URLSearchParams({csrf:basicCsrf})});assert.equal(r.status,303);
+ r=await q('/',{headers:{Authorization:basic}});assert.equal(r.status,303);
+
+ r=await q('/login.js');assert.equal(r.status,200);assert.match(await r.text(),/X-Harledy-Login/);
+ r=await q('/login',{method:'OPTIONS',headers:{Origin:'https://other.test','Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'x-harledy-login,content-type'}});assert.equal(r.status,403);assert.equal(r.headers.get('access-control-allow-origin'),null);
+
  const authForm=async()=>{let r=await q('/login');assert.equal(r.status,200);assert.equal(r.headers.get('referrer-policy'),'same-origin');const html=await r.text();assert.match(html,/Подтвердить вход/);const csrf=html.match(/name="csrf" value="([^"]+)"/)[1],cookie=r.headers.get('set-cookie').split(';')[0];assert.match(cookie,/^__Host-harledy_login=/);assert.match(r.headers.get('set-cookie'),/HttpOnly/);assert.match(r.headers.get('set-cookie'),/Secure/);return {csrf,cookie}};
  let challenge=await authForm();
+ // Modern form submission has no dependency on the login cookie.
+ const jsonPost=(token,extra={},creds={username,password})=>q('/login',{method:'POST',headers:{'Content-Type':'application/json','X-Harledy-Login':token,...extra},body:JSON.stringify(creds)});
+ r=await jsonPost(challenge.csrf,{Origin:'https://other.test'});assert.equal(r.status,403);assert.equal(r.headers.get('set-cookie'),null);
+ r=await jsonPost('forged');assert.equal(r.status,403);assert.equal(r.headers.get('set-cookie'),null);
+ r=await jsonPost(challenge.csrf,{Origin:'null'},{username,password:'bad-password'});assert.equal(r.status,401);
+ r=await jsonPost(challenge.csrf);assert.equal(r.status,200);assert.deepEqual(await r.json(),{ok:true});
+ const jsSession=r.headers.get('set-cookie').split(';')[0];assert.match(jsSession,/^harledy_session=/);
+ r=await q('/api/status',{headers:{Cookie:jsSession}});assert.equal(r.status,200);
+ r=await q('/api/status');assert.equal(r.status,401);
+ r=await q('/',{headers:{Cookie:jsSession}});assert.equal(r.status,200);const jsCsrf=(await r.text()).match(/data-csrf="([^"]+)"/)[1];
+ r=await q('/logout',{method:'POST',headers:{Cookie:jsSession,...formType},body:new URLSearchParams({csrf:jsCsrf})});assert.equal(r.status,303);
+ 
  const postLogin=(challenge,extra={},overrides={})=>q('/login',{method:'POST',headers:{...formType,Cookie:challenge.cookie,...extra},body:new URLSearchParams({username,password,csrf:challenge.csrf,...overrides})});
  r=await postLogin(challenge,{Origin:'https://other.test'});assert.equal(r.status,403);
  r=await postLogin(challenge,{'Sec-Fetch-Site':'cross-site'});assert.equal(r.status,403);
@@ -24,7 +53,7 @@ test('Render login, forged identity, provider access, cookies, CSRF and logout',
  // Both omitted and opaque Origin are supported only with a valid signed login challenge.
  for(const originHeader of [{Origin:'null'},{},{Origin:origin}]){
    challenge=await authForm();r=await postLogin(challenge,originHeader);assert.equal(r.status,303);
-   let cookie=r.headers.get('set-cookie');assert.match(cookie,/HttpOnly/);assert.match(cookie,/SameSite=Strict/);assert.match(cookie,/Secure/);let session=cookie.split(';')[0];assert.match(session,/^harledy_session=/);
+   let cookie=r.headers.get('set-cookie');assert.match(cookie,/HttpOnly/);assert.match(cookie,/SameSite=Lax/);assert.match(cookie,/Secure/);let session=cookie.split(';')[0];assert.match(session,/^harledy_session=/);
    r=await q('/',{headers:{Cookie:session}});assert.equal(r.status,200);assert.equal(r.headers.get('referrer-policy'),'same-origin');const html=await r.text();assert.match(html,/data-auth="render"/);const csrf=html.match(/data-csrf="([^"]+)"/)[1];
    for(const badHeaders of [{Origin:'https://other.test','X-Harledy-CSRF':csrf},{Origin:'null'},{'X-Harledy-CSRF':'wrong-token'},{'Sec-Fetch-Site':'cross-site','X-Harledy-CSRF':csrf}]){
     r=await q('/api/models',{method:'POST',headers:{Cookie:session,'Content-Type':'application/json',...badHeaders},body:'{}'});assert.equal(r.status,403);
