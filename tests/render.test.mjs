@@ -12,15 +12,26 @@ test('Render login, forged identity, provider access, cookies, CSRF and logout',
  let r=await q('/healthz');assert.equal(r.status,200);
  r=await q('/');assert.equal(r.status,303);assert.equal(r.headers.get('location'),'/login');
  r=await q('/api/models',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','oai-authenticated-user-id':'spoof'},body:'{}'});assert.equal(r.status,401);assert.equal(upstreamCalls,0);
- r=await q('/login');assert.equal(r.status,200);assert.equal(r.headers.get('referrer-policy'),'same-origin');assert.match(await r.text(),/Подтвердить вход/);
- const form=new URLSearchParams({username,password});
- r=await q('/login',{method:'POST',headers:{Origin:'https://other.test','Content-Type':'application/x-www-form-urlencoded'},body:form});assert.equal(r.status,403);assert.match(await r.text(),/Запрос на вход отклонён/);
- for(const missingOrNull of [{}, {Origin:'null'}]){r=await q('/login',{method:'POST',headers:{...missingOrNull,'Content-Type':'application/x-www-form-urlencoded'},body:form});assert.equal(r.status,403);assert.equal(r.headers.get('set-cookie'),null);}
- r=await q('/login',{method:'POST',headers:{Origin:origin,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({username,password:'bad-value'})});assert.equal(r.status,401);
- r=await q('/login',{method:'POST',headers:{Origin:origin,'Content-Type':'application/x-www-form-urlencoded'},body:form});assert.equal(r.status,303);let cookie=r.headers.get('set-cookie');assert.match(cookie,/HttpOnly/);assert.match(cookie,/SameSite=Strict/);assert.match(cookie,/Secure/);let session=cookie.split(';')[0];
- r=await q('/',{headers:{Cookie:session}});assert.equal(r.status,200);assert.equal(r.headers.get('referrer-policy'),'same-origin');assert.match(await r.text(),/data-auth="render"/);
- r=await q('/api/models',{method:'POST',headers:{Cookie:session,Origin:origin,'Content-Type':'application/json'},body:'{}'});assert.equal(r.status,200);assert.deepEqual(await r.json(),{models:['demo-code']});assert.equal(upstreamCalls,1);
- r=await q('/api/models',{method:'POST',headers:{Cookie:session,Origin:'https://other.test','Content-Type':'application/json'},body:'{}'});assert.equal(r.status,403);assert.equal(upstreamCalls,1);
- r=await q('/logout',{method:'POST',headers:{Cookie:session,Origin:origin}});assert.equal(r.status,303);
- r=await q('/api/models',{method:'POST',headers:{Cookie:session,Origin:origin,'Content-Type':'application/json'},body:'{}'});assert.equal(r.status,401);
+ const formType={'Content-Type':'application/x-www-form-urlencoded'};
+ const authForm=async()=>{let r=await q('/login');assert.equal(r.status,200);assert.equal(r.headers.get('referrer-policy'),'same-origin');const html=await r.text();assert.match(html,/Подтвердить вход/);const csrf=html.match(/name="csrf" value="([^"]+)"/)[1],cookie=r.headers.get('set-cookie').split(';')[0];assert.match(cookie,/^__Host-harledy_login=/);assert.match(r.headers.get('set-cookie'),/HttpOnly/);assert.match(r.headers.get('set-cookie'),/Secure/);return {csrf,cookie}};
+ let challenge=await authForm();
+ const postLogin=(challenge,extra={},overrides={})=>q('/login',{method:'POST',headers:{...formType,Cookie:challenge.cookie,...extra},body:new URLSearchParams({username,password,csrf:challenge.csrf,...overrides})});
+ r=await postLogin(challenge,{Origin:'https://other.test'});assert.equal(r.status,403);
+ r=await postLogin(challenge,{'Sec-Fetch-Site':'cross-site'});assert.equal(r.status,403);
+ r=await postLogin(challenge,{Cookie:''});assert.equal(r.status,403);
+ r=await postLogin(challenge,{Origin:'null'},{csrf:'tampered'});assert.equal(r.status,403);
+ r=await postLogin(challenge,{Origin:origin},{password:'bad-value'});assert.equal(r.status,401);
+ // Both omitted and opaque Origin are supported only with a valid signed login challenge.
+ for(const originHeader of [{Origin:'null'},{},{Origin:origin}]){
+   challenge=await authForm();r=await postLogin(challenge,originHeader);assert.equal(r.status,303);
+   let cookie=r.headers.get('set-cookie');assert.match(cookie,/HttpOnly/);assert.match(cookie,/SameSite=Strict/);assert.match(cookie,/Secure/);let session=cookie.split(';')[0];assert.match(session,/^harledy_session=/);
+   r=await q('/',{headers:{Cookie:session}});assert.equal(r.status,200);assert.equal(r.headers.get('referrer-policy'),'same-origin');const html=await r.text();assert.match(html,/data-auth="render"/);const csrf=html.match(/data-csrf="([^"]+)"/)[1];
+   for(const badHeaders of [{Origin:'https://other.test','X-Harledy-CSRF':csrf},{Origin:'null'},{'X-Harledy-CSRF':'wrong-token'},{'Sec-Fetch-Site':'cross-site','X-Harledy-CSRF':csrf}]){
+    r=await q('/api/models',{method:'POST',headers:{Cookie:session,'Content-Type':'application/json',...badHeaders},body:'{}'});assert.equal(r.status,403);
+   }
+   const prev=upstreamCalls;r=await q('/api/models',{method:'POST',headers:{Cookie:session,'Content-Type':'application/json','X-Harledy-CSRF':csrf,...originHeader},body:'{}'});assert.equal(r.status,200);assert.deepEqual(await r.json(),{models:['demo-code']});assert.equal(upstreamCalls,prev+1);
+   r=await q('/logout',{method:'POST',headers:{Cookie:session,...formType},body:'csrf=wrong'});assert.equal(r.status,403);
+   r=await q('/logout',{method:'POST',headers:{Cookie:session,...formType,...originHeader},body:new URLSearchParams({csrf})});assert.equal(r.status,303);
+   r=await q('/api/models',{method:'POST',headers:{Cookie:session,...originHeader,'Content-Type':'application/json','X-Harledy-CSRF':csrf},body:'{}'});assert.equal(r.status,401);
+ }
 });

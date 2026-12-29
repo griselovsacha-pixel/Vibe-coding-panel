@@ -6,7 +6,7 @@ import {promisify} from 'node:util';
 import {pathToFileURL} from 'node:url';
 import {createHandler} from '../dist/server/index.js';
 const derive=promisify(scrypt);
-const COOKIE='harledy_session', TTL=8*60*60;
+const COOKIE='harledy_session', LOGIN_COOKIE='__Host-harledy_login', TTL=8*60*60, LOGIN_TTL=600;
 const headers={
  'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin',
  'Content-Security-Policy':"default-src 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
@@ -15,10 +15,10 @@ const headers={
 };
 const hash=s=>createHash('sha256').update(String(s)).digest();
 function equal(a,b){return a.length===b.length&&timingSafeEqual(a,b)}
-function loginPage(message=''){return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Вход — Harledy Vibecoding</title><link rel="stylesheet" href="/style.css"></head><body data-view="welcome"><div class="shell"><div class="workspace"><main id="main"><div class="welcome-brand"><span>&gt;_</span><span>HARLEDY<br>VIBECODING</span></div><div class="welcome-layout"><div class="welcome-text"><h1>Вход в админку</h1><p>Введи учётные данные собственного кабинета Harledy.</p>${message?'<div class="notice warn">'+message+'</div>':''}<form action="/login" method="post"><div class="field"><label for="username">Логин</label><input id="username" name="username" type="text" autocomplete="username" required maxlength="150"></div><div class="field"><label for="password">Пароль</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256"></div><button class="btn primary" type="submit">Подтвердить вход</button></form><span class="welcome-caption">Harledy Vibecoding / приватный доступ</span></div><img class="welcome-mascot" src="/mascot-login.svg" alt="Hamer"></div></main></div></div></body></html>`}
+function loginPage(message='',csrf=''){return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Вход — Harledy Vibecoding</title><link rel="stylesheet" href="/style.css"></head><body data-view="welcome"><div class="shell"><div class="workspace"><main id="main"><div class="welcome-brand"><span>&gt;_</span><span>HARLEDY<br>VIBECODING</span></div><div class="welcome-layout"><div class="welcome-text"><h1>Вход в админку</h1><p>Введи учётные данные собственного кабинета Harledy.</p>${message?'<div class="notice warn">'+message+'</div>':''}<form action="/login" method="post"><input type="hidden" name="csrf" value="${csrf}"><div class="field"><label for="username">Логин</label><input id="username" name="username" type="text" autocomplete="username" required maxlength="150"></div><div class="field"><label for="password">Пароль</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256"></div><button class="btn primary" type="submit">Подтвердить вход</button></form><span class="welcome-caption">Harledy Vibecoding / приватный доступ</span></div><img class="welcome-mascot" src="/mascot-login.svg" alt="Hamer"></div></main></div></div></body></html>`}
 const send=(res,status,body,type='text/plain; charset=utf-8',extra={})=>{res.writeHead(status,{...headers,'Content-Type':type,...extra});res.end(body)};
 async function readBody(req,max){let n=0,parts=[];for await(const c of req){n+=c.length;if(n>max){const err=Error('too large');err.status=413;throw err}parts.push(c)}return Buffer.concat(parts)}
-function cookieValue(req){const v=String(req.headers.cookie||'').split(';').map(s=>s.trim()).find(x=>x.startsWith(COOKIE+'='));return v?v.slice(COOKIE.length+1):''}
+function cookieValue(req,name=COOKIE){const v=String(req.headers.cookie||'').split(';').map(s=>s.trim()).find(x=>x.startsWith(name+'='));return v?v.slice(name.length+1):''}
 export function createRenderServer({origin,adminUser,adminPassword,sessionSecret,iishkoKey='',fetcher=fetch,allowHttpForTest=false}={}){
  const parsed=new URL(origin);if((parsed.protocol!=='https:'&&!allowHttpForTest)||parsed.username||parsed.password||parsed.pathname!=='/'||parsed.search||parsed.hash)throw Error('Valid HTTPS HARLEDY_ORIGIN or RENDER_EXTERNAL_URL required.');
  if(typeof adminUser!=='string'||!adminUser.trim()||adminUser.length>150||typeof adminPassword!=='string'||adminPassword.length<12||adminPassword.length>256||typeof sessionSecret!=='string'||sessionSecret.length<32)throw Error('Configure HARLEDY_ADMIN_USER, HARLEDY_ADMIN_PASSWORD (>=12 characters), HARLEDY_SESSION_SECRET (>=32 characters).');
@@ -31,6 +31,15 @@ export function createRenderServer({origin,adminUser,adminPassword,sessionSecret
  function signedIn(req){const t=cookieValue(req);if(!/^[0-9]{10}\.[A-Za-z0-9_-]{32}\.[A-Za-z0-9_-]{43}$/.test(t))return false;const [time,nonce,sig]=t.split('.');if(Number(time)<Math.floor(Date.now()/1000)||sessions.get(nonce)!==Number(time))return false;return equal(Buffer.from(sig),Buffer.from(signature(time+'.'+nonce)))}
  const secure=parsed.protocol==='https:'?'; Secure':'';
  const cookie=(value,sec)=>COOKIE+'='+value+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+sec+secure;
+ // The browser may omit Origin on older engines or privacy-filtered connections.
+ // A signed, short-lived double-submit challenge protects login even in this case.
+ const loginCookie=(value,sec)=>LOGIN_COOKIE+'='+value+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+sec+secure;
+ function challenge(){const p=(Math.floor(Date.now()/1000)+LOGIN_TTL)+'.'+randomBytes(24).toString('base64url');return p+'.'+signature('login:'+p)}
+ function loginResponse(res,status,message='',extra={}){const token=challenge();return send(res,status,loginPage(message,token),'text/html; charset=utf-8',{'Set-Cookie':loginCookie(token,LOGIN_TTL),...extra})}
+ function validLoginToken(req,token){if(typeof token!=='string'||!/^\d{10}\.[A-Za-z0-9_-]{32}\.[A-Za-z0-9_-]{43}$/.test(token))return false;const [time,nonce,sig]=token.split('.');if(Number(time)<Math.floor(Date.now()/1000))return false;return equal(Buffer.from(token),Buffer.from(cookieValue(req,LOGIN_COOKIE)))&&equal(Buffer.from(sig),Buffer.from(signature('login:'+time+'.'+nonce)))}
+ function originAllowed(req){const o=req.headers.origin;return req.headers['sec-fetch-site']!=='cross-site'&&(!o||o==='null'||o===base)}
+ const csrfFor=req=>signature('csrf:'+cookieValue(req));
+ function validSessionCsrf(req,token){return signedIn(req)&&typeof token==='string'&&/^[A-Za-z0-9_-]{43}$/.test(token)&&equal(Buffer.from(token),Buffer.from(csrfFor(req)))}
  const worker=createHandler(fetcher);
  let attempts=[],loginBusy=0;
  const publicAsset=new Set(['/style.css','/mascot-login.svg','/mascot.svg']);
@@ -41,17 +50,23 @@ export function createRenderServer({origin,adminUser,adminPassword,sessionSecret
   if(String(req.headers.host||'').toLowerCase()!==host.toLowerCase())return send(res,400,'Invalid Host');
   const authorized=signedIn(req);
   if(u.pathname==='/login'){
-   if(req.method==='GET')return authorized?send(res,303,'','text/plain',{Location:'/'}):send(res,200,loginPage(),'text/html; charset=utf-8');
-   if(req.method!=='POST'||req.headers.origin!==base||!String(req.headers['content-type']||'').startsWith('application/x-www-form-urlencoded'))return send(res,403,loginPage('Запрос на вход отклонён. Открой кабинет напрямую по HTTPS и повтори попытку.'),'text/html; charset=utf-8');
+   if(req.method==='GET')return authorized?send(res,303,'','text/plain',{Location:'/'}):loginResponse(res,200);
+   if(req.method!=='POST'||!originAllowed(req)||!String(req.headers['content-type']||'').startsWith('application/x-www-form-urlencoded'))return loginResponse(res,403,'Запрос на вход отклонён. Открой кабинет напрямую по HTTPS.');
    const t=Date.now();attempts=attempts.filter(a=>t-a<60000);
-   if(attempts.length>=5||loginBusy>=2)return send(res,429,loginPage('Слишком много попыток. Повтори через минуту.'),'text/html; charset=utf-8',{'Retry-After':'60'});
-   attempts.push(t);let body=await readBody(req,8192);const form=new URLSearchParams(body.toString('utf8'));let name=form.get('username')||'',password=form.get('password')||'';if(name.length>150||password.length>256)return send(res,401,loginPage('Неверные учётные данные.'),'text/html; charset=utf-8');
+   if(attempts.length>=5||loginBusy>=2)return loginResponse(res,429,'Слишком много попыток. Повтори через минуту.',{'Retry-After':'60'});
+   const body=await readBody(req,8192);const form=new URLSearchParams(body.toString('utf8'));
+   if(!validLoginToken(req,form.get('csrf')))return loginResponse(res,403,'Защитный код формы устарел или cookies отключены. Повтори вход на этой странице.');
+   // Re-check concurrency after awaiting the request body.
+   attempts=attempts.filter(a=>Date.now()-a<60000);if(attempts.length>=5||loginBusy>=2)return loginResponse(res,429,'Слишком много попыток. Повтори через минуту.',{'Retry-After':'60'});
+   attempts.push(Date.now());let name=form.get('username')||'',password=form.get('password')||'';if(name.length>150||password.length>256)return loginResponse(res,401,'Неверные учётные данные.');
    loginBusy++;let candidate;try{candidate=await derive(password,salt,32)}finally{loginBusy--}
-   if(!equal(candidate,passwordHash)||!equal(hash(name),adminHash))return send(res,401,loginPage('Неверные учётные данные.'),'text/html; charset=utf-8');
-   attempts=[];return send(res,303,'','text/plain',{Location:'/','Set-Cookie':cookie(issue(),TTL)});
+   if(!equal(candidate,passwordHash)||!equal(hash(name),adminHash))return loginResponse(res,401,'Неверные учётные данные.');
+   attempts=[];return send(res,303,'','text/plain',{Location:'/','Set-Cookie':[cookie(issue(),TTL),loginCookie('',0)]});
   }
   if(u.pathname==='/logout'){
-   if(req.method!=='POST'||req.headers.origin!==base)return send(res,403,'Forbidden');
+   if(req.method!=='POST'||!originAllowed(req))return send(res,403,'Forbidden');
+   const form=new URLSearchParams((await readBody(req,8192)).toString('utf8'));
+   if(!validSessionCsrf(req,form.get('csrf')))return send(res,403,'Forbidden');
    const nonce=cookieValue(req).split('.')[1];if(signedIn(req))sessions.delete(nonce);
    return send(res,303,'','text/plain',{Location:'/login','Set-Cookie':cookie('',0)});
   }
@@ -60,15 +75,15 @@ export function createRenderServer({origin,adminUser,adminPassword,sessionSecret
    return send(res,303,'','text/plain',{Location:'/login'});
   }
   if(!['GET','HEAD','POST'].includes(req.method))return send(res,405,'Method not allowed');
-  if(req.method==='POST'&&req.headers.origin!==base)return send(res,403,'Forbidden');
+  if(req.method==='POST'&&(!originAllowed(req)||!validSessionCsrf(req,req.headers['x-harledy-csrf'])))return send(res,403,JSON.stringify({error:'Защитный код запроса не подтверждён. Обнови страницу.'}),'application/json');
   // Never forward spoofable identity, Host, Cookie, Authorization or proxy headers.
   const h=new Headers();for(const name of ['origin','content-type','x-harledy-key'])if(req.headers[name])h.set(name,String(req.headers[name]));
-  if(authorized)h.set('oai-authenticated-user-id','render-owner');
+  if(authorized){h.set('oai-authenticated-user-id','render-owner');if(req.method==='POST')h.set('origin',base)}
   const body=req.method==='POST'?await readBody(req,200000):null;
   let controller=new AbortController();res.on('close',()=>{if(!res.writableEnded)controller.abort()});
   const request=new Request(base+u.pathname+u.search,{method:req.method,headers:h,...(body?{body}:{}),signal:controller.signal});
   const r=await worker.fetch(request,{IISHKO_API_KEY:iishkoKey});
-  let out=Buffer.from(await r.arrayBuffer());if(authorized&&u.pathname==='/'&&req.method==='GET'){out=Buffer.from(out.toString('utf8').replace('<body>','<body data-auth="render">'))}
+  let out=Buffer.from(await r.arrayBuffer());if(authorized&&u.pathname==='/'&&req.method==='GET'){out=Buffer.from(out.toString('utf8').replace('<body>','<body data-auth="render" data-csrf="'+csrfFor(req)+'">'))}
   const rh=Object.fromEntries(r.headers);delete rh['content-length'];delete rh['referrer-policy'];const csp=String(rh['content-security-policy']||headers['Content-Security-Policy']).replace(/frame-ancestors[^;]*/,"frame-ancestors 'none'");
   res.writeHead(r.status,{...headers,...rh,'Content-Security-Policy':csp,'X-Frame-Options':'DENY','Strict-Transport-Security':'max-age=31536000'});res.end(out);
  }catch(e){if(!res.headersSent)send(res,e.status===413?413:500,e.status===413?'Request too large':'Server error');else res.end()}});
