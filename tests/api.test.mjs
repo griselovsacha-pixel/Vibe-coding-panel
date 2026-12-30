@@ -78,3 +78,9 @@ test('oversized upstream denial is bounded and still returned as 403', async () 
  const r=await w.fetch(req('/api/models'));assert.equal(r.status,403);assert.match((await r.json()).error,/Причина не подтверждена/);
  assert.ok(reads<=4);assert.equal(cancelled,true);
 });
+
+test('malformed upstream 200 is diagnosed as a provider-format error, not a network failure',async()=>{
+ const w=createHandler(async()=>new Response('<html>private-fixture</html>',{status:200}));
+ const r=await w.fetch(req('/api/probe',{model:'mock-code'}));assert.equal(r.status,502);
+ const d=await r.json();assert.match(d.error,/IishkoAI вернул не JSON/);assert.doesNotMatch(d.error,/private-fixture/);
+});

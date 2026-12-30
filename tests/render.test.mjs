@@ -64,3 +64,18 @@ test('Render login, forged identity, provider access, cookies, CSRF and logout',
    r=await q('/api/models',{method:'POST',headers:{Cookie:session,...originHeader,'Content-Type':'application/json','X-Harledy-CSRF':csrf},body:'{}'});assert.equal(r.status,401);
  }
 });
+
+test('large UTF-8 tool history passes through; oversized requests return JSON',async t=>{
+ let calls=0;const server=createRenderServer({origin,adminUser:username,adminPassword:password,sessionSecret,iishkoKey:'fake-provider-key',fetcher:async(url,opt)=>{calls++;assert.equal(url,'https://api.iishko.com/v1/chat/completions');return Response.json({choices:[{message:{content:'Готово'}}]})}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));
+ const local='http://127.0.0.1:'+server.address().port;
+ const q=(p,opts={})=>new Promise((resolve,reject)=>{const r=http.request(local+p,{method:opts.method||'GET',headers:{Host:'harledy.test',...opts.headers,...(opts.body?{'Content-Length':Buffer.byteLength(opts.body)}:{})}},res=>{let chunks=[];res.on('data',v=>chunks.push(v));res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:Buffer.concat(chunks).toString()}))});r.on('error',reject);r.end(opts.body)});
+ const basic='Basic '+Buffer.from(username+':'+password).toString('base64');
+ assert.equal((await q('/basic-login',{headers:{Authorization:basic}})).status,303);
+ const csrf=(await q('/',{headers:{Authorization:basic}})).body.match(/data-csrf="([^"]+)"/)[1];
+ const post=messages=>q('/api/chat',{method:'POST',headers:{Authorization:basic,'X-Harledy-CSRF':csrf,'Content-Type':'application/json'},body:JSON.stringify({model:'mock-code',messages})});
+ const messages=Array.from({length:3},()=>({role:'user',content:'ф'.repeat(40000)}));
+ const r=await post(messages);assert.equal(r.status,200);assert.equal(JSON.parse(r.body).message.content,'Готово');
+ const oversized=await post([{role:'user',content:'ф'.repeat(350000)}]);assert.equal(oversized.status,413);assert.match(oversized.headers['content-type'],/application\/json/);assert.match(JSON.parse(oversized.body).error,/контекст|объём|размер/i);assert.equal(calls,1);
+ const invalid=await post(Array.from({length:4},()=>({role:'user',content:'ф'.repeat(50000)})));assert.equal(invalid.status,400);assert.equal(calls,1);
+});

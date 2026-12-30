@@ -19,7 +19,10 @@ const hash=s=>createHash('sha256').update(String(s)).digest();
 function equal(a,b){return a.length===b.length&&timingSafeEqual(a,b)}
 function loginPage(message='',csrf=''){return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Вход — Harledy Vibecoding</title><link rel="stylesheet" href="/style.css"><script src="/login.js" defer></script></head><body data-view="welcome"><div class="shell"><div class="workspace"><main id="main"><div class="welcome-brand"><span>&gt;_</span><span>HARLEDY<br>VIBECODING</span></div><div class="welcome-layout"><div class="welcome-text"><h1>Вход в админку</h1><p>Введи учётные данные собственного кабинета Harledy.</p>${message?'<div class="notice warn">'+message+'</div>':''}<form id="login-form" action="/login" method="post"><input type="hidden" name="csrf" value="${csrf}"><div class="field"><label for="username">Логин</label><input id="username" name="username" type="text" autocomplete="username" required maxlength="150"></div><div class="field"><label for="password">Пароль</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256"></div><button class="btn primary" type="submit">Подтвердить вход</button><div id="login-result" role="status" aria-live="polite"></div></form><p><a href="/basic-login">Альтернативный вход через браузер</a></p><span class="welcome-caption">Harledy Vibecoding / приватный доступ</span></div><img class="welcome-mascot" src="/mascot-login.svg" alt="Hamer"></div></main></div></div></body></html>`}
 const send=(res,status,body,type='text/plain; charset=utf-8',extra={})=>{res.writeHead(status,{...headers,'Content-Type':type,...extra});res.end(body)};
-async function readBody(req,max){let n=0,parts=[];for await(const c of req){n+=c.length;if(n>max){const err=Error('too large');err.status=413;throw err}parts.push(c)}return Buffer.concat(parts)}
+// JSON limits count bytes, not UTF-16 code units. A 180k-character context
+// can occupy up to 540k UTF-8 bytes; keep a bounded 600k transport envelope.
+const API_BODY_MAX=600000;
+async function readBody(req,max){let n=0,parts=[];const oversized=()=>Object.assign(Error('too large'),{status:413});if(Number(req.headers['content-length']||0)>max){req.resume();throw oversized()}for await(const c of req.iterator({destroyOnReturn:false})){n+=c.length;if(n>max){req.resume();throw oversized()}parts.push(c)}return Buffer.concat(parts)}
 function cookieValue(req,name=COOKIE){const v=String(req.headers.cookie||'').split(';').map(s=>s.trim()).find(x=>x.startsWith(name+'='));return v?v.slice(name.length+1):''}
 export function createRenderServer({origin,adminUser,adminPassword,sessionSecret,iishkoKey='',githubReadToken='',fetcher=fetch,allowHttpForTest=false}={}){
  const parsed=new URL(origin);if((parsed.protocol!=='https:'&&!allowHttpForTest)||parsed.username||parsed.password||parsed.pathname!=='/'||parsed.search||parsed.hash)throw Error('Valid HTTPS HARLEDY_ORIGIN or RENDER_EXTERNAL_URL required.');
@@ -115,14 +118,14 @@ export function createRenderServer({origin,adminUser,adminPassword,sessionSecret
   // Never forward spoofable identity, Host, Cookie, Authorization or proxy headers.
   const h=new Headers();for(const name of ['origin','content-type','x-harledy-key','x-harledy-github-token'])if(req.headers[name])h.set(name,String(req.headers[name]));
   if(authorized){h.set('oai-authenticated-user-id','render-owner');if(req.method==='POST')h.set('origin',base)}
-  const body=req.method==='POST'?await readBody(req,200000):null;
+  const body=req.method==='POST'?await readBody(req,API_BODY_MAX):null;
   let controller=new AbortController();res.on('close',()=>{if(!res.writableEnded)controller.abort()});
   const request=new Request(base+u.pathname+u.search,{method:req.method,headers:h,...(body?{body}:{}),signal:controller.signal});
   const r=await worker.fetch(request,{IISHKO_API_KEY:iishkoKey,GITHUB_READ_TOKEN:githubReadToken});
   let out=Buffer.from(await r.arrayBuffer());if(authorized&&u.pathname==='/'&&req.method==='GET'){out=Buffer.from(out.toString('utf8').replace('<body>','<body data-auth="render" data-csrf="'+csrfFor(req)+'">'))}
   const rh=Object.fromEntries(r.headers);delete rh['content-length'];delete rh['referrer-policy'];const csp=String(rh['content-security-policy']||headers['Content-Security-Policy']).replace(/frame-ancestors[^;]*/,"frame-ancestors 'none'");
   res.writeHead(r.status,{...headers,...rh,'Content-Security-Policy':csp,'X-Frame-Options':'DENY','Strict-Transport-Security':'max-age=31536000'});res.end(out);
- }catch(e){if(!res.headersSent)send(res,e.status===413?413:500,e.status===413?'Request too large':'Server error');else res.end()}});
+ }catch(e){if(!res.headersSent){const status=e?.status===413?413:500;const isApi=req.url?.startsWith('/api/');const message=status===413?'Превышен допустимый объём запроса. Разбей задачу на части.':'Внутренняя ошибка Harledy. Повтори позже.';if(isApi)send(res,status,JSON.stringify({error:message}),'application/json; charset=utf-8');else send(res,status,message)}else res.end()}});
  server.requestTimeout=60000;server.headersTimeout=10000;server.keepAliveTimeout=5000;return server;
 }
 if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
