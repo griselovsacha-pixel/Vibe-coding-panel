@@ -45,14 +45,14 @@ test('unknown future text model is used only if present; image-only key cannot s
 
 test('coding task cannot report success when model has not actually proposed a file',async()=>{
  const task={id:'x',agent:'a',project:'p',prompt:'write file',patches:[],calls:0},stats={calls:0,tokens:0};
- const c=vm.createContext({agent:()=>({role:'backend',description:'code'}),project:()=>({name:'demo'}),depIds:()=>[],S:{settings:{perTask:3,cap:20},tasks:[task]},metaContexts:new Map(),refSnapshots:new Map(),day:()=>stats,persist:()=>{},log:()=>{},isModal:true,route:'working',wait:async()=>{},modelFor:()=> 'mock-code',api:async()=>({message:{content:'Работа якобы готова'}}),hasSecret:()=>false,DOMException,JSON});
+ const c=vm.createContext({agent:()=>({role:'backend',description:'code'}),project:()=>({name:'demo'}),depIds:()=>[],S:{settings:{perTask:3,cap:20},tasks:[task]},metaContexts:new Map(),refSnapshots:new Map(),day:()=>stats,persist:()=>{},log:()=>{},isModal:true,route:'working',wait:async()=>{},patchDiagnostics:()=>[],modelFor:()=> 'mock-code',api:async()=>({message:{content:'Работа якобы готова'}}),hasSecret:()=>false,DOMException,JSON});
  vm.runInContext(source.slice(source.indexOf('async function requestWithCooldown('),source.indexOf('async function start(')),c);
  await assert.rejects(()=>c.runLive(task,new AbortController().signal),/не предложил ни одного файла/);
  assert.equal(task.patches.length,0);
 });
 test('partial review keeps incomplete status and blocks conflict overwrite',()=>{
  const path='demo.py',p={files:{[path]:'old'},history:[]},t={id:'x',project:'p',agent:'a',status:'failed',note:'timeout',patches:[{path,before:'old',after:'new'}]};
- const c=vm.createContext({S:{tasks:[t]},project:()=>p,agent:()=>({name:'QA'}),syncEditor:()=>true,safeFile:()=>true,fits:()=>true,now:()=>'' ,log:()=>{},render:()=>{},persist:()=>{},flash:()=>{},schedulePump:()=>{},rememberReport:()=>{throw Error('partial cannot mark a report complete')}});
+ const c=vm.createContext({S:{tasks:[t]},project:()=>p,agent:()=>({name:'QA'}),syncEditor:()=>true,patchDiagnostics:()=>[],safeFile:()=>true,fits:()=>true,now:()=>'' ,log:()=>{},render:()=>{},persist:()=>{},flash:()=>{},schedulePump:()=>{},rememberReport:()=>{throw Error('partial cannot mark a report complete')}});
  vm.runInContext(source.slice(source.indexOf('function apply('),source.indexOf('function schedulePump(')),c);
  p.files[path]='other';c.apply('x',true);assert.equal(p.files[path],'other');assert.equal(t.patches.length,1);
  p.files[path]='old';c.apply('x',true);assert.equal(p.files[path],'new');assert.equal(t.status,'failed');assert.equal(t.patches.length,0);assert.equal(p.history.length,1);
@@ -83,11 +83,32 @@ test('pipeline has deterministic role order, selected skills and each stage sees
 test('pipeline prevents overwrite of accepted previous files, reviewer restricted to test paths; final refuses unread or changed files',()=>{
  const previous={id:'a',status:'done',pipeline:'p',patches:[{path:'backend.py'}]},t={id:'z',project:'pr',pipeline:'p',pipelineStage:'reviewer',depends:['a'],result:'',patches:[]};
  const files={'backend.py':'a'},contexts=new Map([['z',{...files}]]),messages=[];
- const c=vm.createContext({S:{tasks:[previous,t]},depIds:t=>t.depends,contexts,project:()=>({files}),addChat:(...v)=>messages.push(v),hasSecret:()=>false,projection:()=>null,safeFile:()=>true});
+ const c=vm.createContext({S:{tasks:[previous,t]},depIds:t=>t.depends,contexts,HarledyPython:{checkPython:()=>[]},project:()=>({files}),addChat:(...v)=>messages.push(v),hasSecret:()=>false,projection:()=>null,safeFile:()=>true});
  vm.runInContext(source.slice(source.indexOf('function priorPipelineFiles('),source.indexOf('function tool(')),c);
  assert.match(c.stagePatch(t,'backend.py','b').error,/принадлежит/);assert.match(c.stagePatch(t,'other.py','b').error,/тестовые/);assert.equal(c.isTestPath('tests/test_demo.py'),true);
  vm.runInContext(source.slice(source.indexOf('function finalVerdict('),source.indexOf('async function start(')),c);
  t.pipelineStage='final';t.result=JSON.stringify({verdict:'pass',summary:'OK',missing:[]});assert.throws(()=>c.finalVerdict(t),/непроверенные/);
  t.readFiles=['backend.py'];t.result=JSON.stringify({verdict:'pass',summary:'OK',missing:[]});c.finalVerdict(t);assert.equal(t.verdict,'pass');
  files['backend.py']='changed';t.result=JSON.stringify({verdict:'pass',summary:'OK',missing:[]});assert.throws(()=>c.finalVerdict(t),/непроверенные/);
+});
+
+test('syntax parser detects indentation and unfinished definitions, without executing code',()=>{
+ const c=vm.createContext({});vm.runInContext(readFileSync(new URL('../ui/vendor/python-syntax-1.1.18.js',import.meta.url),'utf8'),c);
+ assert.equal(c.HarledyPython.checkPython('def bad():\n    if x:\n    lines = [1]\n')[0].line,3);
+ assert.equal(c.HarledyPython.checkPython('def valid():\n    return 42\n').length,0);
+ assert.ok(c.HarledyPython.checkPython('def unfinished(\n').length>0);
+ assert.equal(c.HarledyPython.checkPython('raise RuntimeError("not executed")\n').length,0);
+});
+
+test('retry preserves proposals unless conflict, reopens only descendants of that pipeline',()=>{
+ const t={id:'b',pipeline:'p',patches:[{path:'fixture.py',before:'old',after:'new'}]},s={tasks:[t,{id:'f',status:'queued',pipeline:'p',depends:['b']},{id:'z',status:'queued',pipeline:'other',depends:['b']},{id:'unrelated',status:'queued',pipeline:'p',depends:[]}]};
+ const c=vm.createContext({S:s,depIds:t=>t.depends,plan:new Set()});
+ vm.runInContext(source.slice(source.indexOf('function reopenPipeline('),source.indexOf('async function start(')),c);
+ c.reopenPipeline(t);assert.deepEqual([...c.plan],['f']);assert.equal(c.retryConflict(t,{files:{'fixture.py':'old'}}),undefined);assert.equal(c.retryConflict(t,{files:{'fixture.py':'edited'}}).path,'fixture.py');
+});
+test('output exhaustion retries once with a smaller section and retains context, then stops on another cutoff',async()=>{
+ const t={id:'x',agent:'a',project:'p',prompt:'write file',patches:[],calls:0},stats={calls:0,tokens:0},errors=[],body=[];
+ const c=vm.createContext({agent:()=>({role:'backend',description:'code'}),project:()=>({name:'demo'}),depIds:()=>[],S:{settings:{perTask:5,cap:20},tasks:[t]},metaContexts:new Map(),refSnapshots:new Map(),day:()=>stats,persist:()=>{},log:(...x)=>errors.push(x),isModal:true,route:'working',wait:async()=>{},patchDiagnostics:()=>[],modelFor:()=> 'mock-code',api:async(path,b)=>{body.push(structuredClone(b));throw Object.assign(Error('output cut'),{status:502,code:'output_limit',usage:{total_tokens:3}})},hasSecret:()=>false,DOMException,JSON});
+ vm.runInContext(source.slice(source.indexOf('async function requestWithCooldown('),source.indexOf('async function start(')),c);
+ await assert.rejects(()=>c.runLive(t,new AbortController().signal),/output cut/);assert.equal(body.length,2);assert.match(body[1].messages.at(-1).content,/ОДИН вызов/);assert.equal(stats.calls,2);assert.equal(t.outputRecoveryUsed,true);
 });

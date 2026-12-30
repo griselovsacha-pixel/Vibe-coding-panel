@@ -151,3 +151,8 @@ test('sequential planner assigns all three roles and final audit, rejects unappr
  result={...plan,final:''};assert.equal((await w.fetch(req('/api/plan',body))).status,502);
  result={...plan,backend:''};assert.equal((await w.fetch(req('/api/plan',body))).status,502);
 });
+
+test('output cutoff is typed for bounded recovery, not a successful partial tool call',async()=>{
+ const w=createHandler(async(url,opt)=>{assert.ok(JSON.parse(opt.body).tools.some(x=>x.function.name==='append_file'));return Response.json({choices:[{finish_reason:'length',message:{content:'unfinished'}}],usage:{total_tokens:123}})});
+ const r=await w.fetch(req('/api/chat',{model:'mock-code',incremental:true,messages:[{role:'user',content:'Fixture'}]}));const d=await r.json();assert.equal(r.status,502);assert.equal(d.code,'output_limit');assert.equal(d.usage.total_tokens,123);assert.ok(!d.message);
+});
