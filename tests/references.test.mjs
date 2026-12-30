@@ -52,7 +52,7 @@ test('search and read are scoped to task snapshot, cached and bounded; unlisted 
  assert.equal(calls,1);
 });
 test('UI passes reference catalog only for active snapshot and keeps GitHub token out of model calls',()=>{
- assert.match(app,/referenceCards\(p\)/);assert.match(app,/references:!!refSnapshots.get\(t.id\)\?\.sources.length/);assert.match(app,/!path.startsWith\('references\/'\)/);assert.match(app,/result=await tool\(/);
+ assert.match(app,/referenceCards\(p\)/);assert.match(app,/references:!!refSnapshots.get\(t.id\)\?\.sources.length/);assert.match(app,/modelRoute=\['models','probe','chat','hamer','plan'\]\.includes\(path\)/);assert.match(app,/sessionKey&&modelRoute&&currentProvider\(\)==='iishko'/);assert.match(app,/result=await tool\(/);
 });
 
 test('one-click index stores separate catalogs and preserves project files and other projects',async()=>{

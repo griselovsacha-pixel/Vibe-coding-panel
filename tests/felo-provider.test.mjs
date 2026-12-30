@@ -18,10 +18,10 @@ test('official catalog, bounded confirmed synthetic probe, no arbitrary model or
   calls.push({url,opt});return url.endsWith('/models')?Response.json(models):Response.json({choices:[{message:{content:'OK'},finish_reason:'stop'}],usage:{total_tokens:9}});
  }});
  assert.equal((await c.probe('text-probe:free',true)).status,400);assert.equal(calls.length,0);
- const r=await c.list();assert.equal(r.status,200);assert.equal(r.body.models.length,3);assert.equal(r.body.models.filter(x=>x.chat_probe).length,1);assert.equal(c.snapshot().catalog_verified,true);
+ const r=await c.list();assert.equal(r.status,200);assert.equal(r.body.models.length,3);assert.equal(r.body.models.filter(x=>x.chat_probe).length,2);assert.equal(c.snapshot().catalog_verified,true);
  assert.ok(!JSON.stringify(r.body).includes(KEY));
  assert.equal(calls[0].url,'https://openapi.felo.ai/api/v1/models');assert.equal(calls[0].opt.method,'GET');assert.equal(calls[0].opt.headers.Authorization,'Bearer '+KEY);assert.equal(calls[0].opt.redirect,'error');
- for(const [model,consent] of [['text-probe:free',false],['unknown',true],['image-example',true],['messages-only',true]])assert.equal((await c.probe(model,consent)).status,400);
+ for(const [model,consent] of [['text-probe:free',false],['unknown',true],['image-example',true]])assert.equal((await c.probe(model,consent)).status,400);
  assert.equal(calls.length,1);
  const p=await c.probe('text-probe:free',true);assert.equal(p.status,200);assert.equal(p.body.exact_ok,true);assert.equal(p.body.total_tokens,9);
  const request=calls[1];assert.equal(request.url,'https://openapi.felo.ai/api/v1/chat/completions');assert.equal(request.opt.redirect,'error');assert.equal(request.opt.headers.Authorization,'Bearer '+KEY);

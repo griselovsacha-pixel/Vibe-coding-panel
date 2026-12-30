@@ -51,8 +51,8 @@ export function createRenderServer({origin,adminUser,adminPassword,sessionSecret
  function isAuthorized(req){return signedIn(req)||basicSignedIn(req)}
  const csrfFor=req=>signedIn(req)?signature('csrf:'+cookieValue(req)):signature('basic-csrf:'+basicDigest.toString('hex'));
  function validSessionCsrf(req,token){return isAuthorized(req)&&typeof token==='string'&&/^[A-Za-z0-9_-]{43}$/.test(token)&&equal(Buffer.from(token),Buffer.from(csrfFor(req)))}
- const worker=createHandler(fetcher);
  const felo=createFeloProvider({key:feloKey,enabled:feloLiveEnabled,fetcher});
+ const worker=createHandler(fetcher,{felo});
  let attempts=[],loginBusy=0;
  const publicAsset=new Set(['/style.css','/mascot-login.svg','/mascot.svg']);
  const server=http.createServer(async(req,res)=>{try{
@@ -134,12 +134,12 @@ export function createRenderServer({origin,adminUser,adminPassword,sessionSecret
    return send(res,result.status,JSON.stringify(result.body),'application/json; charset=utf-8',result.body.retry_after?{'Retry-After':String(result.body.retry_after)}:{});
   }
   // Never forward spoofable identity, Host, Cookie, Authorization or proxy headers.
-  const h=new Headers();for(const name of ['origin','content-type','x-harledy-key','x-harledy-github-token'])if(req.headers[name])h.set(name,String(req.headers[name]));
+  const h=new Headers();for(const name of ['origin','content-type','x-harledy-key','x-harledy-github-token','x-harledy-provider'])if(req.headers[name])h.set(name,String(req.headers[name]));
   if(authorized){h.set('oai-authenticated-user-id','render-owner');if(req.method==='POST')h.set('origin',base)}
   const body=req.method==='POST'?await readBody(req,API_BODY_MAX):null;
   let controller=new AbortController();res.on('close',()=>{if(!res.writableEnded)controller.abort()});
   const request=new Request(base+u.pathname+u.search,{method:req.method,headers:h,...(body?{body}:{}),signal:controller.signal});
-  const r=await worker.fetch(request,{IISHKO_API_KEY:iishkoKey,GITHUB_READ_TOKEN:githubReadToken});
+  const r=await worker.fetch(request,{IISHKO_API_KEY:iishkoKey,GITHUB_READ_TOKEN:githubReadToken,FELO_API_KEY:feloKey});
   if(res.destroyed)return;let out=Buffer.from(await r.arrayBuffer());if(authorized&&u.pathname==='/'&&req.method==='GET'){out=Buffer.from(out.toString('utf8').replace('<body>','<body data-auth="render" data-csrf="'+csrfFor(req)+'">'))}
   const rh=Object.fromEntries(r.headers);delete rh['content-length'];delete rh['referrer-policy'];const csp=String(rh['content-security-policy']||headers['Content-Security-Policy']).replace(/frame-ancestors[^;]*/,"frame-ancestors 'none'");
   res.writeHead(r.status,{...headers,...rh,'Content-Security-Policy':csp,'X-Frame-Options':'DENY','Strict-Transport-Security':'max-age=31536000'});res.end(out);
