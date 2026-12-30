@@ -82,15 +82,44 @@ async function githubSkills(path,body,fetcher){
  return error('Нет такого эндпоинта.',404)
 }
 
+// GitHub repository archives are streamed with an 8 MiB bound. PAT is used only on api.github.com.
+async function githubArchive(body,fetcher){
+ const repo=parseGitHubRepo(body.repo);
+ const ref=body.ref??'',token=body.token??'';
+ if(!repo||secret.test(body.repo)||typeof ref!=='string'||secret.test(ref)||ref.length>160||!/^[A-Za-z0-9._/-]*$/.test(ref)||ref.split('/').some(x=>x==='.'||x==='..')||ref.startsWith('/')||ref.endsWith('/'))return error('Укажи точный репозиторий GitHub и корректную ветку или SHA.',400);
+ if(typeof token!=='string'||token.length>512||(token&&!/^(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})$/.test(token)))return error('Введи действующий GitHub PAT или оставь поле пустым.',400);
+ const prefix='/repos/'+encodeURIComponent(repo.owner)+'/'+encodeURIComponent(repo.repo);
+ const cap=8*1024*1024;
+ const ac=new AbortController(),timer=setTimeout(()=>ac.abort(),60000);
+ const headers={Accept:'application/vnd.github+json','User-Agent':'Harledy-Vibecoding','X-GitHub-Api-Version':'2022-11-28',...(token?{Authorization:'Bearer '+token}:{})};
+ const denied=r=>error(r.status===401?'GitHub отклонил токен.':r.status===403||r.status===429?'GitHub ограничил доступ или запросы.':r.status===404?'Репозиторий/ветка недоступны. Проверь Contents: Read.':'GitHub не вернул архив.',[401,403,404,429].includes(r.status)?r.status:502);
+ try{
+  let r=await fetcher('https://api.github.com'+prefix+'/zipball'+(ref?'/'+encodeURIComponent(ref):''),{method:'GET',headers,redirect:'manual',signal:ac.signal});
+  if(r.status===302||r.status===301||r.status===307||r.status===308){
+   let target;try{target=new URL(r.headers.get('location')||'')}catch{return error('Неверная ссылка архива GitHub.',502)}
+   if(target.protocol!=='https:'||target.hostname!=='codeload.github.com'||target.port||target.username||target.password||target.hash||!target.pathname.toLowerCase().startsWith(('/'+repo.owner+'/'+repo.repo+'/').toLowerCase()))return error('Неподдерживаемый адрес архива GitHub.',502);
+   // Do not forward authorization or the AI key to the download endpoint.
+   r=await fetcher(target.href,{method:'GET',headers:{Accept:'application/zip','User-Agent':'Harledy-Vibecoding'},redirect:'error',signal:ac.signal});
+  }
+  if(!r.ok)return denied(r);
+  if(Number(r.headers.get('content-length')||0)>cap)return error('Архив GitHub больше 8 МиБ.',413);
+  const reader=r.body?.getReader();if(!reader)return error('GitHub не вернул архив.',502);
+  let n=0,parts=[];while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>cap){reader.cancel().catch(()=>{});return error('Архив GitHub больше 8 МиБ.',413)}parts.push(value)}
+  const b=new Uint8Array(n);let offset=0;for(const part of parts){b.set(part,offset);offset+=part.byteLength}
+  if(n<22||b[0]!==80||b[1]!==75)return error('GitHub вернул не ZIP.',502);
+  return new Response(b,{status:200,headers:{...security,'content-type':'application/zip','content-length':String(n)}});
+ }catch(e){return error(e.name==='AbortError'?'Тайм-аут загрузки GitHub.':'Не удалось получить архив GitHub.',502)}finally{clearTimeout(timer)}
+}
 async function api(request,env,fetcher){const url=new URL(request.url);if(url.pathname==='/api/status'&&request.method==='GET')return json({server_key:!!env?.IISHKO_API_KEY});
- if(!['/api/models','/api/chat','/api/probe','/api/hamer','/api/plan','/api/skills/list','/api/skills/read'].includes(url.pathname))return error('Нет такого эндпоинта.',404);
+ if(!['/api/models','/api/chat','/api/probe','/api/hamer','/api/plan','/api/skills/list','/api/skills/read','/api/repository/zip'].includes(url.pathname))return error('Нет такого эндпоинта.',404);
  if(request.method!=='POST')return error('Требуется POST.',405);
  // The private Site access boundary remains in force; require signed-in identity for API calls.
  if(!request.headers.get('oai-authenticated-user-id'))return error('Войдите в приватный сайт через ChatGPT.',401);
  if(request.headers.get('origin')!==url.origin||!request.headers.get('content-type')?.toLowerCase().startsWith('application/json'))return error('Запрос другого источника запрещён.',403);
- const isSkill=url.pathname.startsWith('/api/skills/');const key=isSkill?'':keyFrom(request,env);if(!isSkill&&!key)return error('Подключите действующий API-ключ IishkoAI.',401);
+ const isSkill=url.pathname.startsWith('/api/skills/'),isRepo=url.pathname==='/api/repository/zip';const key=isSkill||isRepo?'':keyFrom(request,env);if(!isSkill&&!isRepo&&!key)return error('Подключите действующий API-ключ IishkoAI.',401);
  let body;try{const ct=Number(request.headers.get('content-length')||'0');if(ct>200000)return error('Слишком большой запрос.',413);const reader=request.body?.getReader();if(!reader)return error('Ожидается JSON.',400);let n=0,chunks=[];while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>200000){await reader.cancel();return error('Слишком большой запрос.',413)}chunks.push(value)}let b=new Uint8Array(n),offset=0;for(let c of chunks){b.set(c,offset);offset+=c.byteLength}body=JSON.parse(new TextDecoder().decode(b));if(!body||Array.isArray(body)||typeof body!=='object')throw Error()}catch{return error('Ожидается JSON.',400)}
  if(isSkill)return githubSkills(url.pathname,body,fetcher);
+ if(isRepo)return githubArchive(body,fetcher);
  if(url.pathname==='/api/models'){let r=await upstream('/models',key,null,fetcher);if(r.error)return error(r.error,r.status);if(!Array.isArray(r.data?.data))return error('Шлюз не вернул список моделей.',502);const models=[...new Set(r.data.data.map(m=>m?.id).filter(validModel).filter(x=>!x.includes(key)))].slice(0,300);return json({models})}
  if(!validModel(body.model))return error('Недопустимый идентификатор модели.',400);
  if(url.pathname==='/api/probe'){let r=await upstream('/chat/completions',key,{model:body.model,messages:[{role:'system',content:'This is a synthetic tool capability test. Call the list_files tool once with no arguments.'},{role:'user',content:'List the sample files using the tool.'}],tools:[tools[0]],tool_choice:'auto',stream:false,max_tokens:512},fetcher);if(r.error)return error(r.error,r.status);let m=r.data?.choices?.[0]?.message;let ok=Array.isArray(m?.tool_calls)&&m.tool_calls.some(c=>c?.function?.name==='list_files');return json({tool_ok:ok,usage:usage(r.data)})}
