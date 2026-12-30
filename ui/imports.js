@@ -63,21 +63,22 @@ function archiveProjectName(name){
  const clean=String(name||'Проект').replace(/\.zip$/i,'').trim().slice(0,80);
  return !clean||hasSecret(clean)?'Импортированный проект':clean;
 }
-async function finishProjectImport(archive,name,source,repo=''){
+async function finishProjectImport(archive,name,source,repo='',connection=null){
  if(!archive.added&&!archive.assetCount)throw Error('В архиве нет подходящих безопасных файлов.');
  if(!syncEditor())throw Error('Сначала сохрани текущий файл.');
  // Always create a separate project; never silently overwrite existing files or rules.
  const p={id:uid(),name:archiveProjectName(name),desc:source,files:{...archive.files},assets:{...archive.assets},history:[],repo};
+ if(connection&&!archive.limited)p.githubSync={repo:connection.repo,ref:connection.ref,revision:connection.sha,base:{...await syncHashes(p.files,p.assets)},pending:[],auto:false,last:now()};
  const next={...S,projects:[...S.projects,p],activeProject:p.id};
  const previous=S;S=next;try{await saveWorkspace(next)}catch{if(S===next)S=previous;throw Error('Недостаточно локального места. Скачай копию проекта и освободи хранилище.')}
  selectedFile='';materialTab='files';log('Проект импортирован',archive.added+' файлов кода, '+archive.assetCount+' ресурсов, '+archive.skipped+' пропущено, '+archive.limited+' по лимиту');
  go('projects');flash(archive.added+' файлов кода, '+archive.assetCount+' ресурсов; '+archive.skipped+' пропущено; '+archive.limited+' по лимиту.');
 }
-function previewProjectImport(archive,name,source,repo=''){
+function previewProjectImport(archive,name,source,repo='',connection=null){
  if(!archive.added&&!archive.assetCount)throw Error('В архиве нет подходящих безопасных файлов.');
  const report='<div class="notice neutral">Код: '+archive.added+' · ресурсы: '+archive.assetCount+' · пропущено: '+archive.skipped+' · не поместилось: '+archive.limited+'. Новый отдельный проект, старые файлы не изменяются. Ресурсы сохраняются без передачи модели. Секреты, сессии, базы, ключи и опасные файлы не импортируются.</div>';
  const list='<div class="file-tree" style="max-height:200px;overflow:auto">'+[...Object.keys(archive.files),...Object.keys(archive.assets)].map(p=>'<div><code>'+E(p)+'</code></div>').join('')+'</div>';
- modal('Проверить импорт',field('name','Название проекта',archiveProjectName(name),'text','required maxlength="80"')+report+list,d=>finishProjectImport(archive,d.name,source,repo),'Создать проект');
+ modal('Проверить импорт',field('name','Название проекта',archiveProjectName(name),'text','required maxlength="80"')+report+list,d=>finishProjectImport(archive,d.name,source,repo,connection),'Создать проект');
 }
 function importZipProject(){
  if(importingProject||!syncEditor())return;
@@ -102,6 +103,6 @@ function importGithubProject(){
   const name=repo.replace(/\/$/,'').split('/').pop().replace(/\.git$/i,'');
   const fieldEl=$('#form-body input[name="token"]');if(fieldEl)fieldEl.value='';
   importingProject=true;
-  setTimeout(async()=>{try{flash('Загружаю архив GitHub…');const bytes=await githubArchive(repo,ref,token);const archive=parseProjectZip(bytes,{stripRoot:true});previewProjectImport(archive,name,'Рабочая копия GitHub'+(ref?' · '+ref:''),repo.replace(/\/$/,''));}catch(e){flash(e.message||'Ошибка импорта GitHub.')}finally{importingProject=false;}},0);
+  setTimeout(async()=>{try{flash('Загружаю архив GitHub…');if(token){if(!/^(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})$/.test(token))throw Error('Неверный формат PAT.');githubSessionToken=token;}const canonical=parseReferenceLinks(repo)[0],head=await githubHead(canonical,ref);const bytes=await githubArchive(canonical,head.sha,token||githubSessionToken);const archive=parseProjectZip(bytes,{stripRoot:true});previewProjectImport(archive,name,'Рабочая копия GitHub · '+head.ref,canonical,head);}catch(e){flash(e.message||'Ошибка импорта GitHub.')}finally{importingProject=false;}},0);
  },'Загрузить рабочую копию');
 }

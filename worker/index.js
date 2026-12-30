@@ -123,6 +123,17 @@ async function githubReferences(path,body,fetcher,token=''){
   return json({repo:url,path:body.path,sha:body.sha,content});
  }catch{return error('Не удалось прочитать безопасный текст источника.',502)}
 }
+// Read a metadata-only head snapshot; no remote file writes.
+async function githubHead(body,fetcher,token=''){
+ const repo=parseGitHubRepo(body.repo);let ref=body.ref??'';
+ const validRef=x=>typeof x==='string'&&x.length<=160&&/^[A-Za-z0-9._/-]*$/.test(x)&&!x.startsWith('/')&&!x.endsWith('/')&&!x.split('/').some(p=>p==='.'||p==='..')&&!secret.test(x);
+ if(!repo||secret.test(body.repo)||!validRef(ref))return error('Укажи корректную ссылку и ветку GitHub.',400);
+ const prefix='/repos/'+encodeURIComponent(repo.owner)+'/'+encodeURIComponent(repo.repo);
+ if(!ref){const meta=await gitRead(prefix,fetcher,200000,token);if(meta.error)return error(meta.error,meta.status);ref=meta.data?.default_branch;if(!ref||!validRef(ref))return error('Не удалось определить ветку GitHub.',502);}
+ const result=await gitRead(prefix+'/commits?per_page=1&sha='+encodeURIComponent(ref),fetcher,300000,token);
+ if(result.error)return error(result.error,result.status);const sha=result.data?.[0]?.sha;if(!gitSha.test(sha||''))return error('GitHub не вернул актуальный SHA.',502);
+ return json({repo:'https://github.com/'+repo.owner+'/'+repo.repo,ref,sha});
+}
 // GitHub repository archives are streamed with an 8 MiB bound. PAT is used only on api.github.com.
 async function githubArchive(body,fetcher,defaultToken=''){
  const repo=parseGitHubRepo(body.repo);
@@ -152,14 +163,14 @@ async function githubArchive(body,fetcher,defaultToken=''){
  }catch(e){return error(e.name==='AbortError'?'Тайм-аут загрузки GitHub.':'Не удалось получить архив GitHub.',502)}finally{clearTimeout(timer)}
 }
 async function api(request,env,fetcher){const url=new URL(request.url);if(url.pathname==='/api/status'&&request.method==='GET')return json({server_key:!!env?.IISHKO_API_KEY});
- if(!['/api/models','/api/chat','/api/probe','/api/hamer','/api/plan','/api/skills/list','/api/skills/read','/api/repository/zip','/api/references/catalog','/api/references/read'].includes(url.pathname))return error('Нет такого эндпоинта.',404);
+ if(!['/api/models','/api/chat','/api/probe','/api/hamer','/api/plan','/api/skills/list','/api/skills/read','/api/repository/zip','/api/repository/head','/api/references/catalog','/api/references/read'].includes(url.pathname))return error('Нет такого эндпоинта.',404);
  if(request.method!=='POST')return error('Требуется POST.',405);
  // The private Site access boundary remains in force; require signed-in identity for API calls.
  if(!request.headers.get('oai-authenticated-user-id'))return error('Войдите в приватный сайт через ChatGPT.',401);
  if(request.headers.get('origin')!==url.origin||!request.headers.get('content-type')?.toLowerCase().startsWith('application/json'))return error('Запрос другого источника запрещён.',403);
- const isSkill=url.pathname.startsWith('/api/skills/'),isRepo=url.pathname==='/api/repository/zip',isReference=url.pathname.startsWith('/api/references/');const key=isSkill||isRepo||isReference?'':keyFrom(request,env);if(!isSkill&&!isRepo&&!isReference&&!key)return error('Подключите действующий API-ключ IishkoAI.',401);
+ const isSkill=url.pathname.startsWith('/api/skills/'),isRepo=url.pathname.startsWith('/api/repository/'),isReference=url.pathname.startsWith('/api/references/');const key=isSkill||isRepo||isReference?'':keyFrom(request,env);if(!isSkill&&!isRepo&&!isReference&&!key)return error('Подключите действующий API-ключ IishkoAI.',401);
  let body;try{const ct=Number(request.headers.get('content-length')||'0');if(ct>200000)return error('Слишком большой запрос.',413);const reader=request.body?.getReader();if(!reader)return error('Ожидается JSON.',400);let n=0,chunks=[];while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>200000){await reader.cancel();return error('Слишком большой запрос.',413)}chunks.push(value)}let b=new Uint8Array(n),offset=0;for(let c of chunks){b.set(c,offset);offset+=c.byteLength}body=JSON.parse(new TextDecoder().decode(b));if(!body||Array.isArray(body)||typeof body!=='object')throw Error()}catch{return error('Ожидается JSON.',400)}
- if(isSkill||isRepo||isReference){const gitToken=request.headers.get('x-harledy-github-token')||env?.GITHUB_READ_TOKEN||'';if(gitToken&&!validGitToken(gitToken))return error('GitHub PAT имеет неверный формат.',400);if(isSkill)return githubSkills(url.pathname,body,fetcher,gitToken);if(isRepo)return githubArchive(body,fetcher,gitToken);return githubReferences(url.pathname,body,fetcher,gitToken);}
+ if(isSkill||isRepo||isReference){const gitToken=request.headers.get('x-harledy-github-token')||env?.GITHUB_READ_TOKEN||'';if(gitToken&&!validGitToken(gitToken))return error('GitHub PAT имеет неверный формат.',400);if(isSkill)return githubSkills(url.pathname,body,fetcher,gitToken);if(isRepo)return url.pathname==='/api/repository/head'?githubHead(body,fetcher,gitToken):githubArchive(body,fetcher,gitToken);return githubReferences(url.pathname,body,fetcher,gitToken);}
  if(url.pathname==='/api/models'){let r=await upstream('/models',key,null,fetcher);if(r.error)return error(r.error,r.status);if(!Array.isArray(r.data?.data))return error('Шлюз не вернул список моделей.',502);const models=[...new Set(r.data.data.map(m=>m?.id).filter(validModel).filter(x=>!x.includes(key)))].slice(0,300);return json({models})}
  if(!validModel(body.model))return error('Недопустимый идентификатор модели.',400);
  if(url.pathname==='/api/probe'){let r=await upstream('/chat/completions',key,{model:body.model,messages:[{role:'system',content:'This is a synthetic tool capability test. Call the list_files tool once with no arguments.'},{role:'user',content:'List the sample files using the tool.'}],tools:[tools[0]],tool_choice:'auto',stream:false,max_tokens:512},fetcher);if(r.error)return error(r.error,r.status);let m=r.data?.choices?.[0]?.message;let ok=Array.isArray(m?.tool_calls)&&m.tool_calls.some(c=>c?.function?.name==='list_files');return json({tool_ok:ok,usage:usage(r.data)})}
