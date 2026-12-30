@@ -44,3 +44,17 @@ test('catalog failure and refusal never report verified inference',async()=>{
  const c=createFeloProvider({key:KEY,enabled:true,fetcher:async(url)=>url.endsWith('/models')?Response.json(models):Response.json({choices:[{message:{content:''},finish_reason:'length'}]})});
  await c.list();assert.equal((await c.probe('text-probe:free',true)).status,502);
 });
+test('CF-Ray is preserved on 1010, generic 403 is not called invalid auth, circuit retains safe metadata',async()=>{
+ const ray='8a34abcdef123456-FRA';
+ let n=0;const c=createFeloProvider({key:KEY,enabled:true,fetcher:async()=>{n++;return Response.json({cloudflare_error:true,error_code:1010,error_name:'browser_signature_banned',request_id:'abc123'},{status:403,headers:{'CF-Ray':ray}})}});
+ let r=await c.list();assert.equal(r.body.code,'cloudflare_1010');assert.equal(r.body.cf_ray,ray);assert.equal(r.body.request_id,'abc123');assert.match(r.body.error,/Статус ключа неизвестен/);
+ r=await c.list();assert.equal(r.body.cf_ray,ray);assert.equal(n,1);assert.equal(c.snapshot().cf_ray,ray);
+ const plain=createFeloProvider({key:KEY,enabled:true,fetcher:async()=>Response.json({error:{code:'forbidden'}},{status:403,headers:{'CF-Ray':ray}})});
+ r=await plain.list();assert.equal(r.body.code,'forbidden');assert.equal(r.body.cf_ray,ray);assert.match(r.body.error,/не подтверждены/);
+});
+test('success preserves safe response text and CF-Ray, credentials redacted',async()=>{
+ const ray='aabbccdd11223344-LHR';
+ let modelResponse='OK';const c=createFeloProvider({key:KEY,enabled:true,fetcher:async(url)=>url.endsWith('/models')?Response.json(models):Response.json({choices:[{message:{content:modelResponse},finish_reason:'stop'}]}, {headers:{'CF-Ray':ray,'X-Request-Id':'fixture-id'}})});
+ await c.list();let r=await c.probe('text-probe:free',true);assert.equal(r.body.response_text,'OK');assert.equal(r.body.cf_ray,ray);
+ modelResponse=KEY;r=await c.probe('text-probe:free',true);assert.ok(!JSON.stringify(r.body).includes(KEY));assert.match(r.body.response_text,/скрыт/);
+});

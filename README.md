@@ -85,3 +85,5 @@ https://git.reformboss.com/reform/iishko-ide/releases/tag/v1.0.5
 При 403 (включая 1010) модуль прекращает запросы; при 429 соблюдает Retry-After. Нет запасных адресов, прокси, автоматической генерации или переключения текущих агентов. Секрет не передаётся браузеру, агентам или IishkoAI.
 
 Официальная документация: https://openapi.felo.ai/docs/model-api/operations/listModels и https://openapi.felo.ai/docs/model-api/operations/createChatCompletion.
+
+При ответе Felo безопасные идентификаторы CF-Ray и Request ID выводятся для диагностики в настройках; 403/1010 не считается проверкой валидности ключа. Успешный короткий ответ показывается как текст с фильтром секретов, а не как имитация.

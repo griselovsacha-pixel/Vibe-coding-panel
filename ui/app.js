@@ -69,8 +69,16 @@ async function feloDiagnostics(){
 }
 async function feloRequest(path,body){
  const r=await fetch('/api/felo/'+path,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json',...(document.body.dataset.auth==='render'?{'X-Harledy-CSRF':document.body.dataset.csrf}:{})},body:JSON.stringify(body)});
- return parseApiResponse(r);
+ let d;try{d=await r.json()}catch{}
+ const meta=feloResponseMeta(d);
+ if(!r.ok||!d||typeof d!=='object'||Array.isArray(d)){
+  const status=r.status;
+  const detail=typeof d?.error==='string'&&!hasSecret(d.error)?d.error.slice(0,350):'Не удалось получить ответ Felo.';
+  const e=Error(detail+' (HTTP '+status+')'+meta);e.status=status;throw e;
+ }
+ return d;
 }
+function feloResponseMeta(d){const ray=typeof d?.cf_ray==='string'&&/^[a-f0-9]{8,64}(?:-[A-Z]{3,8})?$/i.test(d.cf_ray)?d.cf_ray:'';const rid=typeof d?.request_id==='string'&&/^[A-Za-z0-9._:-]{1,120}$/.test(d.request_id)&&!hasSecret(d.request_id)?d.request_id:'';return (ray?' · CF-Ray: '+ray:'')+(rid?' · Request ID: '+rid:'')}
 function feloCatalogHtml(rows){const chat=rows.filter(x=>x.chat_probe===true);
  return '<p><strong>'+rows.length+'</strong> моделей в каталоге; текстовых для пробного запроса: '+chat.length+'.</p><div class="field"><label for="felo-model">Текстовая модель Felo</label><select id="felo-model" aria-label="Текстовая модель Felo">'+chat.map(x=>'<option value="'+E(x.id)+'">'+E(x.id)+'</option>').join('')+'</select></div><button class="btn outline" data-action="felo-probe" '+(!chat.length?'disabled':'')+'>Тест одной модели</button><details><summary>Все модели каталога</summary><div class="table-wrap"><table class="table"><thead><tr><th>Модель</th><th>Категория</th></tr></thead><tbody>'+rows.map(x=>'<tr><td><code>'+E(x.id)+'</code></td><td>'+E(x.kind)+'</td></tr>').join('')+'</tbody></table></div></details>';
 }
@@ -79,7 +87,7 @@ async function feloList(){
  feloBusy=true;out.textContent='Получаю каталог…';box.textContent='';feloRows=[];
  try{const d=await feloRequest('models',{});if(d.provider!=='felo'||d.catalog_verified!==true||!Array.isArray(d.models))throw Error('Неожиданный формат каталога.');
  feloRows=d.models.filter(x=>typeof x?.id==='string'&&typeof x?.kind==='string');
- if(box.isConnected)box.innerHTML=feloCatalogHtml(feloRows);if(out.isConnected)out.textContent='Каталог получен за '+Number(d.elapsed_ms)+' мс. Доступ к генерации проверяется отдельно.';
+ if(box.isConnected)box.innerHTML=feloCatalogHtml(feloRows);if(out.isConnected)out.textContent='Каталог получен за '+Number(d.elapsed_ms)+' мс. Доступ к генерации проверяется отдельно.'+feloResponseMeta(d);
  }catch(e){if(out.isConnected)out.textContent=e.message;if(e.status===403){feloOnline=false;if($('#felo-list-button'))$('#felo-list-button').disabled=true}}
  finally{feloBusy=false}
 }
@@ -89,7 +97,7 @@ function feloProbe(){
  modal('Проверить '+model,'<div class="notice warn">Один реальный запрос с коротким тестовым текстом, до 16 выходных токенов. Проверь цену: возможна оплата кредитами. Данные проекта не передаются. Автоматических повторов нет.</div>',()=>{setTimeout(async()=>{
  const out=$('#felo-live-result');if(!out||feloBusy)return;feloBusy=true;out.textContent='Ожидаю ответ '+model+'…';
  try{const d=await feloRequest('probe',{model,allow_generation:true});if(d.http_status!==200||d.provider!=='felo')throw Error('Неожиданный ответ.');
- if(out.isConnected)out.textContent='HTTP 200 · '+Number(d.elapsed_ms)+' мс · '+(d.exact_ok?'ответ OK':'текст получен')+' · токенов: '+(d.total_tokens===null?'не указано':Number(d.total_tokens));
+ if(out.isConnected)out.textContent='HTTP 200 · '+Number(d.elapsed_ms)+' мс · '+(d.exact_ok?'ответ OK':'текст получен')+' · токенов: '+(d.total_tokens===null?'не указано':Number(d.total_tokens))+feloResponseMeta(d)+(typeof d.response_text==='string'&&!hasSecret(d.response_text)?' · Ответ: '+d.response_text.slice(0,1000):'');
  }catch(e){if(out.isConnected)out.textContent=e.message;if(e.status===403){feloOnline=false;if($('#felo-list-button'))$('#felo-list-button').disabled=true}}
  finally{feloBusy=false}
  },0)},'Разрешить один запрос');
