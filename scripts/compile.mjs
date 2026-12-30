@@ -9,7 +9,8 @@ const inflater=await readFile(new URL('ui/vendor/fflate-0.8.2.js',root),'utf8');
 const license=await readFile(new URL('ui/vendor/fflate-LICENSE.txt',root),'utf8');
 const imports=await readFile(new URL('ui/imports.js',root),'utf8');
 const references=await readFile(new URL('ui/references.js',root),'utf8');
-files[2]='/* fflate 0.8.2\n'+license+'\n*/\n'+inflater+'\n;\n'+imports+'\n'+references+'\n'+files[2];
+const storage=await readFile(new URL('ui/storage.js',root),'utf8');
+files[2]='/* fflate 0.8.2\n'+license+'\n*/\n'+inflater+'\n;\n'+imports+'\n'+references+'\n'+storage+'\n'+files[2];
 await writeFile(new URL('server/index.js',dist),['PAGE','STYLE','APP','MASCOT','MASCOT_LOGIN'].map((v,i)=>'const '+v+' = '+JSON.stringify(files[i])+';').join('\n')+'\n'+files[5]);
 try{await copyFile(new URL('.openai/hosting.json',root),new URL('.openai/hosting.json',dist));}catch(e){if(e.code!=='ENOENT')throw e} // Render source export has no Site manifest.
 console.log('Compiled Harledy Worker');

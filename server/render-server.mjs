@@ -21,7 +21,7 @@ function loginPage(message='',csrf=''){return `<!doctype html><html lang="ru"><h
 const send=(res,status,body,type='text/plain; charset=utf-8',extra={})=>{res.writeHead(status,{...headers,'Content-Type':type,...extra});res.end(body)};
 async function readBody(req,max){let n=0,parts=[];for await(const c of req){n+=c.length;if(n>max){const err=Error('too large');err.status=413;throw err}parts.push(c)}return Buffer.concat(parts)}
 function cookieValue(req,name=COOKIE){const v=String(req.headers.cookie||'').split(';').map(s=>s.trim()).find(x=>x.startsWith(name+'='));return v?v.slice(name.length+1):''}
-export function createRenderServer({origin,adminUser,adminPassword,sessionSecret,iishkoKey='',fetcher=fetch,allowHttpForTest=false}={}){
+export function createRenderServer({origin,adminUser,adminPassword,sessionSecret,iishkoKey='',githubReadToken='',fetcher=fetch,allowHttpForTest=false}={}){
  const parsed=new URL(origin);if((parsed.protocol!=='https:'&&!allowHttpForTest)||parsed.username||parsed.password||parsed.pathname!=='/'||parsed.search||parsed.hash)throw Error('Valid HTTPS HARLEDY_ORIGIN or RENDER_EXTERNAL_URL required.');
  if(typeof adminUser!=='string'||!adminUser.trim()||adminUser.length>150||typeof adminPassword!=='string'||adminPassword.length<12||adminPassword.length>256||typeof sessionSecret!=='string'||sessionSecret.length<32)throw Error('Configure HARLEDY_ADMIN_USER, HARLEDY_ADMIN_PASSWORD (>=12 characters), HARLEDY_SESSION_SECRET (>=32 characters).');
  const host=parsed.host,base=parsed.origin,salt=randomBytes(16),adminHash=hash(adminUser),passwordHash=scryptSync(adminPassword,salt,32);
@@ -113,12 +113,12 @@ export function createRenderServer({origin,adminUser,adminPassword,sessionSecret
   if(!['GET','HEAD','POST'].includes(req.method))return send(res,405,'Method not allowed');
   if(req.method==='POST'&&(!originAllowed(req)||!validSessionCsrf(req,req.headers['x-harledy-csrf'])))return send(res,403,JSON.stringify({error:'Защитный код запроса не подтверждён. Обнови страницу.'}),'application/json');
   // Never forward spoofable identity, Host, Cookie, Authorization or proxy headers.
-  const h=new Headers();for(const name of ['origin','content-type','x-harledy-key'])if(req.headers[name])h.set(name,String(req.headers[name]));
+  const h=new Headers();for(const name of ['origin','content-type','x-harledy-key','x-harledy-github-token'])if(req.headers[name])h.set(name,String(req.headers[name]));
   if(authorized){h.set('oai-authenticated-user-id','render-owner');if(req.method==='POST')h.set('origin',base)}
   const body=req.method==='POST'?await readBody(req,200000):null;
   let controller=new AbortController();res.on('close',()=>{if(!res.writableEnded)controller.abort()});
   const request=new Request(base+u.pathname+u.search,{method:req.method,headers:h,...(body?{body}:{}),signal:controller.signal});
-  const r=await worker.fetch(request,{IISHKO_API_KEY:iishkoKey});
+  const r=await worker.fetch(request,{IISHKO_API_KEY:iishkoKey,GITHUB_READ_TOKEN:githubReadToken});
   let out=Buffer.from(await r.arrayBuffer());if(authorized&&u.pathname==='/'&&req.method==='GET'){out=Buffer.from(out.toString('utf8').replace('<body>','<body data-auth="render" data-csrf="'+csrfFor(req)+'">'))}
   const rh=Object.fromEntries(r.headers);delete rh['content-length'];delete rh['referrer-policy'];const csp=String(rh['content-security-policy']||headers['Content-Security-Policy']).replace(/frame-ancestors[^;]*/,"frame-ancestors 'none'");
   res.writeHead(r.status,{...headers,...rh,'Content-Security-Policy':csp,'X-Frame-Options':'DENY','Strict-Transport-Security':'max-age=31536000'});res.end(out);
@@ -126,7 +126,7 @@ export function createRenderServer({origin,adminUser,adminPassword,sessionSecret
  server.requestTimeout=60000;server.headersTimeout=10000;server.keepAliveTimeout=5000;return server;
 }
 if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
- try{const server=createRenderServer({origin:process.env.HARLEDY_ORIGIN||process.env.RENDER_EXTERNAL_URL,adminUser:process.env.HARLEDY_ADMIN_USER,adminPassword:process.env.HARLEDY_ADMIN_PASSWORD,sessionSecret:process.env.HARLEDY_SESSION_SECRET,iishkoKey:process.env.IISHKO_API_KEY||''});
+ try{const server=createRenderServer({origin:process.env.HARLEDY_ORIGIN||process.env.RENDER_EXTERNAL_URL,adminUser:process.env.HARLEDY_ADMIN_USER,adminPassword:process.env.HARLEDY_ADMIN_PASSWORD,sessionSecret:process.env.HARLEDY_SESSION_SECRET,iishkoKey:process.env.IISHKO_API_KEY||'',githubReadToken:process.env.GITHUB_READ_TOKEN||''});
  let port=Number(process.env.PORT||10000);if(!Number.isInteger(port)||port<1||port>65535)throw Error('Invalid PORT');
  server.listen(port,'0.0.0.0',()=>console.log('Harledy ready on PORT '+port));process.once('SIGTERM',()=>server.close(()=>process.exit(0)));
  }catch(e){console.error('Harledy configuration error: '+(e instanceof Error?e.message:'invalid configuration'));process.exitCode=1}

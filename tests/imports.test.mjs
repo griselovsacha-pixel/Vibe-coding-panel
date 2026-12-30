@@ -10,7 +10,7 @@ const vendor=readFileSync(new URL('../ui/vendor/fflate-0.8.2.js',import.meta.url
 const compiled=readFileSync(new URL('../dist/server/index.js',import.meta.url),'utf8');
 const {createHandler}=await import('data:text/javascript;base64,'+Buffer.from(compiled).toString('base64'));
 function context(){
- const c=vm.createContext({Uint8Array,Uint16Array,Uint32Array,Int32Array,DataView,TextEncoder,TextDecoder,Blob});
+ const c=vm.createContext({Uint8Array,Uint16Array,Uint32Array,Int32Array,DataView,TextEncoder,TextDecoder,Blob,atob,btoa});
  vm.runInContext(vendor,c);
  vm.runInContext(app.slice(app.indexOf('const secretPath='),app.indexOf('function download(')),c);
  vm.runInContext(app.slice(app.indexOf('function crc32('),app.indexOf('function exportZip(')),c);
@@ -31,16 +31,16 @@ function zip(entries,{method=8}={}){
 const arr=x=>JSON.parse(JSON.stringify(x));
 test('ordinary DEFLATE archive imports nested UTF-8 code and preserves line endings',()=>{
  const c=context(),data=zip([{path:'проект/main.py',content:'print("привет")\r\n'},{path:'проект/ui/index.html',content:'<h1>OK</h1>'},{path:'проект/.env',content:'SECRET=1'},{path:'проект/img.png',content:'image'},{path:'проект/unsafe.py',content:'password = "supersecretvalue"'}]);
- const r=c.parseProjectZip(data);assert.equal(r.added,2);assert.equal(r.skipped,3);assert.equal(r.files['проект/main.py'],'print("привет")\r\n');assert.equal(r.files['проект/ui/index.html'],'<h1>OK</h1>');
+ const r=c.parseProjectZip(data);assert.equal(r.added,2);assert.equal(r.skipped,2);assert.equal(r.assetCount,1);assert.equal(r.files['проект/main.py'],'print("привет")\r\n');assert.equal(r.files['проект/ui/index.html'],'<h1>OK</h1>');
  const gh=c.parseProjectZip(data,{stripRoot:true});assert.deepEqual(arr(gh.files),{'main.py':'print("привет")\r\n','ui/index.html':'<h1>OK</h1>'});
 });
 test('stored ZIP exported by Harledy round trips; no destructive overwrite',async()=>{
  const c=context(),b=new Uint8Array(await c.zipStored({'src/main.py':'print(1)','README.md':'# Demo'}).arrayBuffer());
  assert.deepEqual(arr(c.parseProjectZip(b).files),{'src/main.py':'print(1)','README.md':'# Demo'});
  c.S={projects:[{id:'old',name:'Old',files:{'main.py':'keep'}}],activeProject:'old'};c.selectedFile='old';c.materialTab='memory';
- let saved;Object.assign(c,{syncEditor:()=>true,uid:()=>'new',localStorage:{setItem:(k,value)=>saved=JSON.parse(value)},log:()=>{},go:()=>{},flash:()=>{}});
- c.finishProjectImport(c.parseProjectZip(b),'My project.zip','ZIP');assert.equal(saved.activeProject,'new');assert.equal(saved.projects[0].files['main.py'],'keep');assert.equal(saved.projects[1].files['src/main.py'],'print(1)');
- c.localStorage.setItem=()=>{throw Error('quota')};assert.throws(()=>c.finishProjectImport(c.parseProjectZip(b),'Another','ZIP'),/локального места/);assert.equal(c.S.projects.length,2);
+ let saved;Object.assign(c,{syncEditor:()=>true,uid:()=>'new',saveWorkspace:async value=>{saved=JSON.parse(JSON.stringify(value))},log:()=>{},go:()=>{},flash:()=>{}});
+ await c.finishProjectImport(c.parseProjectZip(b),'My project.zip','ZIP');assert.equal(saved.activeProject,'new');assert.equal(saved.projects[0].files['main.py'],'keep');assert.equal(saved.projects[1].files['src/main.py'],'print(1)');
+ c.saveWorkspace=async()=>{throw Error('quota')};await assert.rejects(()=>c.finishProjectImport(c.parseProjectZip(b),'Another','ZIP'),/локального места/);assert.equal(c.S.projects.length,2);
 });
 test('traversal, backslash, absolute and duplicate paths fail closed',()=>{
  const c=context();for(const name of ['../main.py','/etc/main.py','C:/x.py','dir\\x.py','__proto__/x.py'])assert.throws(()=>c.parseProjectZip(zip([{path:name,content:'x'}])),/небезопасные/);
@@ -49,12 +49,12 @@ test('traversal, backslash, absolute and duplicate paths fail closed',()=>{
 test('bad CRC and forged size fail; encrypted, links, unsupported, oversized excluded',()=>{
  const c=context();assert.throws(()=>c.parseProjectZip(zip([{path:'x.py',content:'hi',crc:0}])),/повреждён/);
  assert.throws(()=>c.parseProjectZip(zip([{path:'x.py',content:'A'.repeat(100000),size:10}])),/повреждён/);
- const r=c.parseProjectZip(zip([{path:'ok.py',content:'ok'},{path:'linked.py',content:'target',attrs:0xa0000000},{path:'encrypted.py',content:'x',flags:0x801},{path:'large.py',content:'A'.repeat(210000)}]));
- assert.equal(r.added,1);assert.equal(r.skipped,3);
+ const r=c.parseProjectZip(zip([{path:'ok.py',content:'ok'},{path:'linked.py',content:'target',attrs:0xa0000000},{path:'encrypted.py',content:'x',flags:0x801},{path:'large.py',content:'A'.repeat(1100000)}]));
+ assert.equal(r.added,1);assert.equal(r.skipped,2);assert.equal(r.limited,1);
 });
 test('project limit reports skipped count, not false complete import',()=>{
- const c=context(),r=c.parseProjectZip(zip(Array.from({length:105},(_,i)=>({path:'file'+i+'.py',content:'print(1)'}))));
- assert.equal(r.added,100);assert.equal(r.limited,5);
+ const c=context(),r=c.parseProjectZip(zip(Array.from({length:505},(_,i)=>({path:'file'+i+'.py',content:'print(1)'}))));
+ assert.equal(r.added,500);assert.equal(r.limited,5);
 });
 const base='https://harledy.test',token='github_pat_fake_test_token_only_1234567890123456789',repo='https://github.com/example/project';
 const request=(body,headers={'oai-authenticated-user-id':'owner','Origin':base,'Content-Type':'application/json','X-Harledy-Key':'fake-ai-key'})=>new Request(base+'/api/repository/zip',{method:'POST',headers,body:JSON.stringify(body)});
@@ -70,8 +70,15 @@ test('GitHub repo import rejects malicious URL, redirects, missing identity or t
  for(const body of [{repo:'http://127.0.0.1'},{repo,ref:'../main'},{repo,token:'other-provider-secret'}])assert.equal((await w.fetch(request(body))).status,400);
  assert.equal((await w.fetch(request({repo},{}))).status,401);assert.equal(n,0);
  const denied=await w.fetch(request({repo,token}));assert.equal(denied.status,502);assert.equal(n,1);assert.ok(!(await denied.text()).includes(token));
- const w413=createHandler(async()=>new Response('big',{headers:{'content-length':String(9*1024*1024)}}));assert.equal((await w413.fetch(request({repo}))).status,413);
+ const w413=createHandler(async()=>new Response('big',{headers:{'content-length':String(21*1024*1024)}}));assert.equal((await w413.fetch(request({repo}))).status,413);
 });
 test('Materials buttons invoke the ZIP and GitHub import handlers',()=>{
  assert.match(app,/Импорт ZIP','import-zip'/);assert.match(app,/'import-zip':importZipProject/);assert.match(app,/'import-github':importGithubProject/);
 });
+
+ test('large real-world archive includes code, configs and opaque resources; binary bytes survive ZIP export',async()=>{
+ const c=context(),image=Buffer.from([137,80,78,71,0,255,13,10]),entries=[{path:'Dockerfile',content:'FROM python:3.11'},{path:'.github/workflows/test.yml',content:'name: Test'},{path:'src/large.py',content:'# '+ 'x'.repeat(120000)},{path:'assets/logo.png',content:image},{path:'.env',content:'KEY=x'},{path:'data/session.db',content:'private'}];
+ for(let i=0;i<155;i++)entries.push({path:'src/file'+i+'.py',content:'# '+ 'x'.repeat(3000)});
+ const r=c.parseProjectZip(zip(entries));assert.equal(r.added,158);assert.equal(r.assetCount,1);assert.equal(r.skipped,2);assert.equal(r.limited,0);assert.deepEqual(Buffer.from(c.decodeAsset(r.assets['assets/logo.png'])),image);
+ const out=new Uint8Array(await c.zipStored(r.files,r.assets).arrayBuffer()),round=c.parseProjectZip(out);assert.equal(round.added,158);assert.deepEqual(Buffer.from(c.decodeAsset(round.assets['assets/logo.png'])),image);
+ });

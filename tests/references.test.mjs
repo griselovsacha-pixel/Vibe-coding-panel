@@ -58,7 +58,14 @@ test('UI passes reference catalog only for active snapshot and keeps GitHub toke
 test('one-click index stores separate catalogs and preserves project files and other projects',async()=>{
  const c=harness(),other={id:'other',files:{'keep.py':'other'},references:[]},p={id:'p1',files:{'main.py':'keep'},references:[]};
  c.S={projects:[p,other],activeProject:'p1'};c.project=id=>c.S.projects.find(q=>q.id===id);c.read=()=>p;c.pendingEditor=null;
- let stored,requested=[];let nextRepo='https://github.com/example/next';c.$=()=>({value:repo+'\n'+nextRepo});c.draftFor=()=>({});c.localStorage={setItem:(k,v)=>stored=JSON.parse(v)};c.flash=()=>{};c.render=()=>{};
+ let stored,requested=[];let nextRepo='https://github.com/example/next';c.$=sel=>sel==='#reference-token'?{value:''}:{value:repo+'\n'+nextRepo};c.draftFor=()=>({});c.saveWorkspace=async v=>{stored=JSON.parse(JSON.stringify(v))};c.flash=()=>{};c.render=()=>{};
  c.api=async(path,body)=>{requested.push(body.repo);assert.equal(path,'references/catalog');return {...catalog,repo:body.repo}};
  await c.loadReferences('p1');assert.deepEqual(requested,[repo,nextRepo]);assert.equal(stored.projects[0].references.length,2);assert.equal(stored.projects[0].files['main.py'],'keep');assert.equal(stored.projects[1].references.length,0);
 });
+
+ test('authenticated GitHub reference requests use only the PAT; rate limit is explicit',async()=>{
+ const pat='github_pat_test_123456789012345678901234567890',rare='https://github.com/example/newpublic';let count=0;
+ const w=createHandler(async(url,opt)=>{assert.match(url,/^https:\/\/api.github.com\/repos\/example\/newpublic/);assert.equal(opt.headers.Authorization,'Bearer '+pat);count++;return url.endsWith('newpublic')?Response.json({private:false,default_branch:'main'}):Response.json({sha:'b'.repeat(40),tree:[{path:'README.md',sha:'c'.repeat(40),mode:'100644',type:'blob',size:10}]})});
+ assert.equal((await w.fetch(req('references/catalog',{repo:rare},{...headers,'X-Harledy-Github-Token':pat}))).status,200);assert.equal(count,2);
+ const denied=createHandler(async()=>new Response('',{status:403,headers:{'x-ratelimit-remaining':'0','x-ratelimit-reset':'1800000000'}}));const r=await denied.fetch(req('references/catalog',{repo:rare}));assert.equal(r.status,429);assert.match((await r.json()).error,/PAT/);
+ });
