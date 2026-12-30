@@ -34,8 +34,8 @@ test('catalog refresh repairs obsolete agent and retryable task models, preserve
  h.c.chatSelection='gpt-6.3-astra';
  await h.c.bootProvider();
  assert.equal(h.c.connected,true);assert.equal(h.c.chatSelection,'glm-5.3');
- assert.deepEqual(h.c.S.agents.map(a=>a.model),['glm-5.3','glm-5.4','glm-5.3','glm-5.3-flash','qwen3.8-omni-flash']);
- assert.deepEqual(h.c.S.tasks.map(t=>t.model),['glm-5.3','glm-5.4','gpt-6.3-astra','glm-5.3']);
+ assert.deepEqual(h.c.S.agents.map(a=>a.model),['glm-5.3','qwen3.8-omni-flash','qwen3.8-omni-flash','glm-5.3-flash','qwen3.8-omni-flash']);
+ assert.deepEqual(h.c.S.tasks.map(t=>t.model),['glm-5.3','qwen3.8-omni-flash','gpt-6.3-astra','glm-5.3']);
  assert.equal(h.c.available.length,4);assert.ok(!h.c.available.some(m=>m.includes('seedream')||m.includes('recraft')));
 });
 test('unknown future text model is used only if present; image-only key cannot start coding',async()=>{
@@ -88,7 +88,7 @@ test('pipeline prevents overwrite of accepted previous files, reviewer restricte
  assert.match(c.stagePatch(t,'backend.py','b').error,/принадлежит/);assert.match(c.stagePatch(t,'other.py','b').error,/тестовые/);assert.equal(c.isTestPath('tests/test_demo.py'),true);
  vm.runInContext(source.slice(source.indexOf('function finalVerdict('),source.indexOf('async function start(')),c);
  t.pipelineStage='final';t.result=JSON.stringify({verdict:'pass',summary:'OK',missing:[]});assert.throws(()=>c.finalVerdict(t),/непроверенные/);
- t.readFiles=['backend.py'];t.result=JSON.stringify({verdict:'pass',summary:'OK',missing:[]});c.finalVerdict(t);assert.equal(t.verdict,'pass');
+ t.readFiles=['backend.py'];t.result=JSON.stringify({verdict:'pass',summary:'OK',missing:[]});c.finalVerdict(t);assert.equal(t.verdict,'pass');assert.equal(t.verification,'static_only');assert.match(t.result,/выполнение тестов не подтверждено/);
  files['backend.py']='changed';t.result=JSON.stringify({verdict:'pass',summary:'OK',missing:[]});assert.throws(()=>c.finalVerdict(t),/непроверенные/);
 });
 
@@ -211,4 +211,42 @@ test('Felo UI error preserves HTTP and sanitized CF-Ray',async()=>{
  const c=vm.createContext({document:{body:{dataset:{auth:'render',csrf:'fixture'}}},hasSecret:()=>false,fetch:async()=>({ok:false,status:403,json:async()=>({error:'Cloudflare 1010',cf_ray:'8a34abcdef123456-FRA',request_id:'abc123'})})});
  vm.runInContext(source.slice(source.indexOf('async function feloRequest('),source.indexOf('function feloCatalogHtml(')),c);
  await assert.rejects(()=>c.feloRequest('models',{}),e=>e.status===403&&/HTTP 403/.test(e.message)&&/CF-Ray: 8a34abcdef123456-FRA/.test(e.message));
+});
+
+test('empirical team preset updates enabled Iishko roles and only untouched queued tasks',()=>{
+ const h=harness(),state={agents:[{id:'lead',role:'planner',enabled:true,model:'glm-5.3'},{id:'back',role:'backend',enabled:true,model:'glm-5.3'},{id:'front',role:'frontend',enabled:true,model:'glm-5.4'},{id:'review',role:'reviewer',enabled:true,model:'glm-5.3-flash'},{id:'custom',role:'custom',enabled:true,model:'custom-model'}],tasks:[
+ {agent:'back',mode:'live',status:'queued',model:'glm-5.3',calls:0,patches:[]},
+ {agent:'review',mode:'live',status:'failed',model:'glm-5.3-flash',calls:2},
+ {agent:'back',mode:'live',status:'done',model:'glm-5.3'},
+ {agent:'front',mode:'live',status:'queued',model:'felo-model',provider:'felo'},
+ {agent:'front',mode:'live',status:'queued',model:'glm-5.4',patches:[{path:'x'}]}
+ ]};
+ const r=h.c.optimizeTeamModels(state,['gemini-3.1-flash-lite','qwen3.8-omni-flash','custom-model']);assert.equal(r.agents,4);assert.equal(r.queued,1);assert.equal(r.chat,'gemini-3.1-flash-lite');
+ assert.deepEqual(state.agents.map(x=>x.model),['gemini-3.1-flash-lite','qwen3.8-omni-flash','qwen3.8-omni-flash','qwen3.8-omni-flash','custom-model']);
+ assert.deepEqual(state.tasks.map(x=>x.model),['qwen3.8-omni-flash','glm-5.3-flash','glm-5.3','felo-model','glm-5.4']);
+ const before=state.agents[1].model;h.c.optimizeTeamModels(state,[]);assert.equal(state.agents[1].model,before);
+});
+test('model performance attributes actual attempts and budgets instead of current model labels',()=>{
+ const h=harness(),tasks=[{id:'t',mode:'live',project:'p',model:'later'},{id:'f',mode:'live',project:'p',provider:'felo'},{id:'x',mode:'live',project:'other'}];
+ const ordered=[['t','Задача запущена','title / qwen'],['t','Запрос к модели','qwen / 1 · waiting'],['t','Ответ модели','qwen / 1000 мс'],['t','Ошибка','Достигнут лимит запросов на задачу.'],['t','Частичные изменения приняты','1 файлов'],['t','Задача запущена','title / gemini'],['t','Запрос к модели','gemini / 1 · waiting'],['t','Ответ модели','gemini / 500 мс'],['t','Изменения применены','1 файлов'],['f','Запрос к модели','ignored / 1'],['x','Запрос к модели','ignored / 1']].map(([tid,title,detail])=>({tid,title,detail})).reverse();
+ const r=h.c.modelPerformance(ordered,tasks,'p');assert.equal(r.length,2);assert.equal(r[0].model,'gemini');assert.equal(r[0].complete,1);assert.equal(r[0].medianMs,500);assert.equal(r[1].localLimit,1);assert.equal(r[1].partial,1);assert.equal(r[1].requests,1);
+});
+test('partial accept refuses syntax errors instead of publishing invalid file',()=>{
+ const p={files:{'bad.py':'old'},history:[]},t={id:'x',project:'p',agent:'a',status:'failed',note:'timeout',patches:[{path:'bad.py',before:'old',after:'invalid'}]};
+ const c=vm.createContext({S:{tasks:[t]},project:()=>p,agent:()=>({name:'QA'}),syncEditor:()=>true,patchDiagnostics:()=>[{path:'bad.py',line:3}],persist:()=>{},render:()=>{},flash:()=>{},safeFile:()=>true,fits:()=>true});
+ vm.runInContext(source.slice(source.indexOf('function apply('),source.indexOf('function schedulePump(')),c);
+ c.apply('x',true);assert.equal(p.files['bad.py'],'old');assert.equal(t.patches.length,1);assert.match(t.note,/bad.py:3/);
+});
+
+test('audit repair opens a scoped draft without changing completed pipeline',()=>{
+ const t={id:'final',status:'failed',mode:'live',pipelineStage:'final',project:'p',result:'missing test',originalPrompt:'build a safe demo'},s={tasks:[t],agents:[{id:'backend',role:'backend',enabled:true}]};
+ const calls=[];const c=vm.createContext({S:s,newTask:(...a)=>calls.push(a),flash:()=>{}});
+ vm.runInContext(source.slice(source.indexOf('function repairAudit('),source.indexOf('function repairStage(')),c);
+ c.repairAudit('final');assert.equal(calls.length,1);assert.deepEqual(calls[0].slice(0,3),['backend','p',false]);assert.match(calls[0][3],/missing test/);assert.equal(t.status,'failed');
+});
+test('read_file reports actual coverage and next line for long responses; final never counts clipped line',()=>{
+ const c=vm.createContext({projection:()=>({'x.py':Array.from({length:100},(_,i)=>'# '+i+' '+ 'a'.repeat(198)).join('\n')}),safeFile:()=>true,persist:()=>{},log:()=>{}});
+ vm.runInContext(source.slice(source.indexOf('function tool('),source.indexOf('const wait=')),c);
+ const t={pipelineStage:'final',id:'a'};let r=c.tool(t,'read_file',{path:'x.py',start_line:1,end_line:100});assert.equal(r.truncated,true);assert.ok(r.end_line<100);assert.equal(r.next_start_line,r.end_line+1);assert.equal(t.readFiles?.length||0,0);
+ const next=c.tool(t,'read_file',{path:'x.py',start_line:r.next_start_line,end_line:100});assert.equal(next.truncated,false);assert.equal(t.readFiles[0],'x.py');
 });
