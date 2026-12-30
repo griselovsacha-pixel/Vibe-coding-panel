@@ -1,7 +1,7 @@
 // Compiled with the UI assets in scripts/compile.mjs. No third-party dependencies.
 const BASE='https://api.iishko.com/v1';
 const MODEL=/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
-const secret=/-----BEGIN [^-]*PRIVATE KEY-----|\b\d{7,12}:[A-Za-z0-9_-]{30,}\b|(?:api[_-]?key|token|password|secret|database_url|session_string)\s*[:=]\s*["'][^"']{8,}["']|(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?):\/\/[^\s]+:[^\s]+@|\b(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/i;
+const secret=/-----BEGIN [^-]*PRIVATE KEY-----|\b\d{7,12}:[A-Za-z0-9_-]{30,}\b|(?:api[_-]?key|token|password|secret|database_url|session_string)\s*[:=]\s*["'][^"']{8,}["']|(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?):\/\/[^\s]+:[^\s]+@|\b(?:sk-[A-Za-z0-9_-]{20,}|fk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/i;
 const tools=[
  {type:'function',function:{name:'list_files',description:'List safe text project files, up to 100 per page. Use optional query filter and offset to browse all files. No secrets or other projects.',parameters:{type:'object',properties:{query:{type:'string'},offset:{type:'integer'},limit:{type:'integer'}},additionalProperties:false}}},
  {type:'function',function:{name:'read_file',description:'Read bounded lines of a project file. Use existing excerpts without rereading them. Batch independent reads in one response.',parameters:{type:'object',properties:{path:{type:'string'},start_line:{type:'integer'},end_line:{type:'integer'}},required:['path'],additionalProperties:false}}},

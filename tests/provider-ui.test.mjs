@@ -178,3 +178,20 @@ test('premature prose cannot unlock next stage; one recovery asks to finish miss
  await assert.rejects(()=>c.runLive(t,new AbortController().signal),/requirements.txt/);
  assert.equal(requests.length,2);assert.equal(t.patches.length,1);assert.match(requests[1].messages.at(-1).content,/Этап нельзя принять/);
 });
+
+test('Felo settings card shows offline-only diagnostic and never sends API keys',async()=>{
+ const box={textContent:'',isConnected:true},calls=[];
+ const c=vm.createContext({$:s=>s==='#felo-diagnostic-state'?box:null,section:(name,body)=>name+body,btn:(label,action)=>label+action,parseApiResponse:async r=>r.json(),fetch:async(path,opts)=>{calls.push([path,opts]);return {json:async()=>({provider:'felo',key_status:'configured',key_verified:false,live_enabled:false,offline:true,passed:14,total:14})}}});
+ vm.runInContext(source.slice(source.indexOf('function feloDiagnosticsCard('),source.indexOf('function logs(')),c);
+ assert.match(c.feloDiagnosticsCard(),/FELO_API_KEY/);assert.match(c.feloDiagnosticsCard(),/запросы к моделям отключены/i);
+ assert.match(source,/'felo-diagnostics':feloDiagnostics/);assert.match(source,/\+feloDiagnosticsCard\(\)/);
+ await c.feloDiagnostics();
+ assert.equal(calls.length,1);assert.equal(calls[0][0],'/api/felo/diagnostics');
+ assert.equal(calls[0][1].headers,undefined);assert.match(box.textContent,/подлинность ключа не подтверждена/);assert.match(box.textContent,/14\/14/);
+});
+test('Felo credentials are excluded from project context by UI secret guard',()=>{
+ const c=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('function hasSecret('),source.indexOf('function safeFile(')),c);
+ assert.equal(c.hasSecret('fk-'+ 'Y'.repeat(40)),true);
+ assert.equal(c.hasSecret('FELO_API_KEY'),false);
+});

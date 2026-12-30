@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import http from 'node:http';
+import {feloKeyStatus,runFeloDiagnostics} from '../server/felo-diagnostics.mjs';
+import {createRenderServer} from '../server/render-server.mjs';
+const testKey='fk-only-a-synthetic-fixture-12345';
+test('Felo checks key shape only; no key disclosure',()=>{
+ assert.equal(feloKeyStatus(''),'missing');
+ assert.equal(feloKeyStatus('https://example.test/'+testKey),'invalid_format');
+ assert.equal(feloKeyStatus('fk-admin-not-real-fixture'),'invalid_format');
+ assert.equal(feloKeyStatus(testKey+'\n'),'invalid_format');
+ const d=runFeloDiagnostics(testKey);
+ assert.equal(d.key_status,'configured');assert.equal(d.key_verified,false);assert.equal(d.live_enabled,false);
+ assert.equal(d.passed,d.total);assert.equal(d.total,14);
+ assert.ok(!JSON.stringify(d).includes(testKey));
+});
+test('Felo endpoint is authenticated, local-only, read-only, and ignores supplied secrets',async t=>{
+ const origin='https://harledy.test',adminUser='qa',adminPassword='synthetic-qa-password',sessionSecret='s'.repeat(40);
+ let calls=0;
+ const server=createRenderServer({origin,adminUser,adminPassword,sessionSecret,feloKey:testKey,
+  fetcher:async()=>{calls++;throw Error('No upstream expected')}});
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
+ const q=(path,headers={},method='GET',body)=>new Promise((resolve,reject)=>{
+  const req=http.request('http://127.0.0.1:'+server.address().port+path,{method,headers:{Host:'harledy.test',...headers}},res=>{
+   let parts=[];res.on('data',c=>parts.push(c));res.on('end',()=>resolve({status:res.statusCode,body:Buffer.concat(parts).toString()}))});
+  req.on('error',reject);req.end(body);
+ });
+ assert.equal((await q('/api/felo/diagnostics')).status,401);
+ const Authorization='Basic '+Buffer.from(adminUser+':'+adminPassword).toString('base64');
+ assert.equal((await q('/basic-login',{Authorization})).status,303);
+ const home=await q('/',{Authorization});assert.equal(home.status,200);
+ const csrf=home.body.match(/data-csrf="([^"]+)"/)[1];
+ assert.equal((await q('/api/felo/diagnostics',{Authorization,Origin:'https://foreign.example'})).status,403);
+ assert.equal((await q('/api/felo/diagnostics',{Authorization,'X-Harledy-Key':'fk-forged-not-real'})).status,200);
+ const r=await q('/api/felo/diagnostics',{Authorization});const data=JSON.parse(r.body);
+ assert.equal(data.key_status,'configured');assert.equal(data.offline,true);assert.equal(data.live_enabled,false);assert.equal(data.passed,14);
+ assert.ok(!r.body.includes(testKey));
+ assert.equal((await q('/api/felo/diagnostics',{Authorization,'X-Harledy-CSRF':csrf,'Content-Type':'application/json'},'POST','{}')).status,403);
+ assert.equal((await q('/api/felo/chat',{Authorization,'X-Harledy-CSRF':csrf,'Content-Type':'application/json'},'POST','{}')).status,404);
+ assert.equal(calls,0);
+});
