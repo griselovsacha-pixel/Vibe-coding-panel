@@ -44,6 +44,7 @@ test('enabled live catalog/probe routes enforce owner session and CSRF, with one
  const calls=[];const server=createRenderServer({origin,adminUser,adminPassword,sessionSecret,feloKey:testKey,feloLiveEnabled:true,fetcher:async(url,opts)=>{
   calls.push({url,opts});assert.equal(opts.headers.Authorization,'Bearer '+testKey);
   if(url.endsWith('/models'))return Response.json({data:[{id:'fixture-chat',model_kind:'chat'}]});
+  if(url.includes('/api/platform/model-catalog/metrics?model='))return Response.json({data:{model:'fixture-chat',channels:[{code:'standard',status:'partial',uptime:{value:90,unit:'percent',statistic:'mean_success_rate'}}]}});
   return Response.json({choices:[{message:{content:'OK'},finish_reason:'stop'}]});
  }});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
@@ -65,4 +66,9 @@ test('enabled live catalog/probe routes enforce owner session and CSRF, with one
  assert.equal((await q('/api/felo/probe',h,'POST',JSON.stringify({model:'fixture-chat'}))).status,400);assert.equal(calls.length,1);
  const probe=await q('/api/felo/probe',h,'POST',JSON.stringify({model:'fixture-chat',allow_generation:true}));assert.equal(probe.status,200);assert.equal(JSON.parse(probe.body).exact_ok,true);
  assert.equal(calls.length,2);assert.ok(calls.every(c=>c.url.startsWith('https://openapi.felo.ai/api/v1/')));
+ assert.equal((await q('/api/felo/metrics',{},'POST',JSON.stringify({model:'fixture-chat'}))).status,401);
+ assert.equal((await q('/api/felo/metrics',{Authorization},'POST',JSON.stringify({model:'fixture-chat'}))).status,403);
+ assert.equal(calls.length,2);
+ const metrics=await q('/api/felo/metrics',h,'POST',JSON.stringify({model:'fixture-chat'}));assert.equal(metrics.status,200);assert.equal(JSON.parse(metrics.body).channels[0].uptime.value,90);assert.ok(!metrics.body.includes(testKey));assert.equal(calls.length,3);assert.equal(calls[2].opts.method,'GET');
+
 });

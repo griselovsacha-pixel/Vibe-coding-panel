@@ -2,7 +2,8 @@
 // retry/fallback route. Live requests are explicitly enabled by the operator.
 import {feloKeyStatus} from './felo-diagnostics.mjs';
 import {createHash} from 'node:crypto';
-const BASE='https://openapi.felo.ai/api/v1';
+const ORIGIN='https://openapi.felo.ai';
+const BASE=ORIGIN+'/api/v1';
 const ID=/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,149}$/;
 const safeId=(v,key)=>typeof v==='string'&&ID.test(v)&&!v.includes('..')&&!/^fk-|^sk-/i.test(v)&&!(key&&v.includes(key));
 const problem=(status,error,code,extra={})=>({status,body:{error,code,...extra}});
@@ -14,6 +15,34 @@ function responseMeta(r,key,doc){
  const ray=safeRay(r.headers.get('cf-ray'),key);
  const req=safeRequestId(r.headers.get('x-request-id')||doc?.request_id,key);
  return {...(ray?{cf_ray:ray}:{}),...(req?{request_id:req}:{})};
+}
+// Upstream bodies can include credentials or arbitrary provider text. Never
+// forward the body; retain only documented/safe error categories and metadata.
+const safeErrorCodes=new Set([
+ 'not_found','not_found_error','model_not_found','unknown_model','route_not_found',
+ 'endpoint_not_found','no_endpoints_found','model_unavailable','no_available_provider',
+ 'no_available_channel','unsupported_protocol','model_kind_mismatch','invalid_request_error',
+ 'invalid_model','authentication_error','unauthorized','permission_error','forbidden',
+ 'insufficient_credits','insufficient_quota','rate_limit_error','rate_limited',
+ 'upstream_error','provider_error','api_error','overloaded_error','service_unavailable',
+ 'invalid_api_key','invalid_request','bad_request','server_error','resource_not_found'
+]);
+function explainUpstream(doc){
+ const e=doc?.error&&typeof doc.error==='object'?doc.error:{};
+ const code=[e.code,e.type,doc?.code,doc?.type].find(x=>typeof x==='string'&&safeErrorCodes.has(x.toLowerCase()));
+ const msg=[e.message,doc?.message,doc?.detail].filter(x=>typeof x==='string').join(' ').slice(0,4096);
+ let reason='';
+ if(/upstream provider rate limit|upstream.*rate limit/i.test(msg))reason='Лимит вышестоящего провайдера';
+ else if(/no (?:available |eligible |compatible )?(?:endpoints?|channels?|providers?|routes?)|no provider(?:s)? available|no route(?:s)? (?:found|available)|no endpoints? found/i.test(msg))reason='Felo сообщает об отсутствии доступного маршрута';
+ else if(/model.*(?:not found|does not exist|unknown|not available|unsupported)|unknown model/i.test(msg))reason='Felo сообщает, что модель не найдена или недоступна';
+ else if(/(?:endpoint|path|route).*(?:not found|does not exist|unknown)|404 page not found/i.test(msg))reason='Felo сообщает, что endpoint/маршрут не найден';
+ else if(/unsupported protocol|protocol.*not (?:supported|available)/i.test(msg))reason='Felo сообщает о несовместимом протоколе';
+ else if(/insufficient (?:credits|balance|quota)|balance.*(?:zero|insufficient)/i.test(msg))reason='Felo сообщает о недостатке кредитов или квоты';
+ else if(/rate limit|too many requests/i.test(msg))reason='Felo сообщает об ограничении частоты';
+ return { ...(code?{upstream_code:code.toLowerCase()}:{}), ...(reason?{upstream_reason:reason}:{}), response_format:doc?'json':'unknown' };
+}
+function diagnosticSuffix(endpoint,body,d){
+ return ' · '+(body?'POST ':'GET ')+endpoint+(d.upstream_code?' · '+d.upstream_code:'')+(d.upstream_reason?' · '+d.upstream_reason:'')+(d.response_format==='unknown'?' · Нет распознанного JSON-кода':'');
 }
 function isCloudflare1010(raw,r){
  let d;try{d=JSON.parse(raw)}catch{}
@@ -35,9 +64,11 @@ const recommendedMessages=new Set([
  'dots-3-note-preview:free','inkling-2-small:free','toolcall:free'
 ]);
 const explicitMessages=id=>recommendedMessages.has(id)||/^(?:nemotron-3(?:\.5)?-(?:ultra|lightning|super-vl)|intellect-4)(?:[-:]|$)/i.test(id);
-function codingProtocol(id,kind,protocols){
+function codingProtocol(id,kind,protocols,recommended){
  if(kind!=='chat'||/:batch$|(?:image|precise-edit|video|transcrib|tts)(?:[-:/]|$)/i.test(id))return null;
  const open=protocols.some(x=>/chat[_.:/-]?completions|^openai$/i.test(x)),messages=protocols.some(x=>/^(?:anthropic[_.:/-]?)?messages$/i.test(x));
+ if(recommended==='messages'&&(!protocols.length||messages))return 'messages';
+ if(recommended==='chat_completions'&&(!protocols.length||open))return 'chat';
  if(explicitMessages(id)&&(!protocols.length||messages))return 'messages';
  if(open||!protocols.length)return 'chat';
  return messages?'messages':null;
@@ -72,7 +103,7 @@ function catalog(data,key){
   if(!safeId(row?.id,key)||models.has(row.id))continue;
   const kind=knownKinds.has(row.model_kind)?row.model_kind:'unknown';
   const protocols=safeProtocols(row.supported_protocols).filter(x=>!x.includes(key));
-  const protocol=codingProtocol(row.id,kind,protocols);models.set(row.id,{id:row.id,kind,chat_probe:!!protocol,agent_protocol:protocol,protocols});
+  const protocol=codingProtocol(row.id,kind,protocols,row.recommended_protocol);models.set(row.id,{id:row.id,kind,chat_probe:!!protocol,agent_protocol:protocol,protocols});
   if(models.size>=2000)break;
  }
  return [...models.values()];
@@ -90,7 +121,8 @@ export function createFeloProvider({key='',enabled=false,fetcher=fetch,clock=Dat
  const recall=(body,m)=>{const k=thinkingKey(body,m),entry=thinkingCache.get(k);return entry&&clock()-entry.at<=20*60*1000?entry.blocks.map(x=>({...x})):[]};
  function rememberThinking(body,doc,d){const m=d?.choices?.[0]?.message;if(!m?.tool_calls?.length)return;const blocks=(doc?.content||[]).filter(x=>x?.type==='thinking'&&typeof x.thinking==='string'&&typeof x.signature==='string'&&x.thinking.length<=30000&&x.signature.length<=30000&&noSecrets(x.thinking,key)&&noSecrets(x.signature,key)).slice(0,4).map(x=>({type:'thinking',thinking:x.thinking,signature:x.signature}));if(!blocks.length)return;while(thinkingCache.size>=64)thinkingCache.delete(thinkingCache.keys().next().value);thinkingCache.set(thinkingKey(body,m),{at:clock(),blocks})}
  const snapshot=()=>({live_enabled:enabled===true,key_status:feloKeyStatus(key),catalog_verified:catalogAt!==null,blocked:!!blocked,...blockMeta});
- async function call(path,body,signal,deadline=timeout){
+ async function call(path,body,signal,deadline=timeout,metrics=false){
+  const endpoint=metrics?'/api/platform/model-catalog/metrics':'/api/v1'+path;
   if(enabled!==true)return problem(403,'Живой API Felo выключен до разрешённого подключения.','disabled');
   if(feloKeyStatus(key)!=='configured')return problem(401,'FELO_API_KEY не настроена или формат неверный.','key_format');
   if(blocked)return problem(403,'Felo отклонил доступ. Новые запросы остановлены; проверь разрешение у провайдера.','access_blocked',blockMeta);
@@ -102,7 +134,7 @@ export function createFeloProvider({key='',enabled=false,fetcher=fetch,clock=Dat
   const abort=()=>ac.abort();signal?.addEventListener('abort',abort,{once:true});
   const start=clock();
   try{
-   const r=await fetcher(BASE+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+key,Accept:'application/json',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,redirect:'error',signal:ac.signal});
+   const r=await fetcher((metrics?ORIGIN:BASE)+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+key,Accept:'application/json',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,redirect:'error',signal:ac.signal});
    if(r.status===403){
     let raw='';try{raw=await boundedText(r,16384)}catch{}
     const cf=isCloudflare1010(raw,r);let doc;try{doc=JSON.parse(raw)}catch{}
@@ -110,9 +142,13 @@ export function createFeloProvider({key='',enabled=false,fetcher=fetch,clock=Dat
     blocked=cf?'cloudflare_1010':'forbidden';models=[];catalogAt=null;
     return problem(403,cf?'Felo отклонил HTTP-клиент (Cloudflare 1010). Статус ключа неизвестен.':'Felo отклонил запрос. Причина и статус ключа не подтверждены.',blocked,blockMeta);
    }
-   if(r.status===401||r.status===402){models=[];catalogAt=null;return problem(r.status,r.status===401?'Felo отклонил аутентификацию. Проверь ключ.':'Felo сообщил о недостатке кредитов.',r.status===401?'invalid_auth':'insufficient_credits',responseMeta(r,key))}
-   if(r.status===429){const seconds=retryAfter(r.headers.get('retry-after'),clock());cooldown=clock()+seconds*1000;return problem(429,'Достигнут лимит Felo. Повтор только вручную после паузы.','rate_limited',{retry_after:seconds,...responseMeta(r,key)})}
-   if(!r.ok){r.body?.cancel().catch(()=>{});return problem(r.status>=400&&r.status<500?r.status:r.status===504?504:502,'Felo вернул ошибку. Повтор автоматически не выполняется.','provider_error',responseMeta(r,key))}
+   if(!r.ok){
+    let doc;try{doc=JSON.parse(await boundedText(r,16384));if(!doc||typeof doc!=='object'||Array.isArray(doc))doc=null}catch{}
+    const details=explainUpstream(doc),suffix=diagnosticSuffix(endpoint,body,details),meta={...responseMeta(r,key,doc),...details,upstream_status:r.status,endpoint};
+    if(r.status===401||r.status===402){models=[];catalogAt=null;return problem(r.status,(r.status===401?'Felo отклонил аутентификацию. Проверь ключ.':'Felo сообщил о недостатке кредитов.')+suffix,r.status===401?'invalid_auth':'insufficient_credits',meta)}
+    if(r.status===429){const seconds=retryAfter(r.headers.get('retry-after'),clock());cooldown=clock()+seconds*1000;return problem(429,'Достигнут лимит Felo. Повтор только вручную после паузы.'+suffix,'rate_limited',{retry_after:seconds,...meta})}
+    return problem(r.status>=400&&r.status<500?r.status:r.status===504?504:502,'Felo вернул ошибку. Повтор автоматически не выполняется.'+suffix,'provider_error',meta);
+   }
    let doc;try{doc=JSON.parse(await boundedText(r,body?262144:8000000))}catch{if(timedOut)return problem(504,'Felo не завершил запрос вовремя.','timeout');return problem(502,'Felo вернул некорректный или слишком большой ответ.','invalid_response',responseMeta(r,key))}
    return {status:200,doc,elapsed_ms:Math.max(0,clock()-start),meta:responseMeta(r,key,doc)};
   }catch{return problem(timedOut?504:signal?.aborted?499:502,timedOut?'Тайм-аут Felo; автоматического повторения нет.':signal?.aborted?'Запрос отменён.':'Ошибка связи с Felo.','transport')}
@@ -125,12 +161,30 @@ export function createFeloProvider({key='',enabled=false,fetcher=fetch,clock=Dat
   models=data;catalogAt=clock();
   return ok({provider:'felo',catalog_verified:true,models,elapsed_ms:r.elapsed_ms,...r.meta,notice:'Каталог не гарантирует доступность каждой модели для генерации.'});
  }
+ // Historical upstream observations, read-only; no generation or auto-routing.
+ async function metrics(model,signal){
+  if(!safeId(model,key)||catalogAt===null||clock()-catalogAt>10*60*1000||!models.some(x=>x.id===model))return problem(400,'Сначала обнови каталог и выбери модель из него.','model_not_catalogued');
+  const r=await call('/api/platform/model-catalog/metrics?model='+encodeURIComponent(model),null,signal,timeout,true);
+  if(r.status!==200)return r;
+  const rows=r.doc?.data?.channels;if(!Array.isArray(rows))return problem(502,'Felo вернул некорректные метрики.','metrics_schema');
+  function metric(x,unit){
+   if(!x||x.unit!==unit||!['p50','mean','mean_success_rate','available_minutes_ratio'].includes(x.statistic))return null;
+   const value=Number.isFinite(x.value)&&x.value>=0&&(unit!=='percent'||x.value<=100)?x.value:null;
+   return {value,unit,statistic:x.statistic,window_seconds:Number.isSafeInteger(x.window_seconds)&&x.window_seconds>0?x.window_seconds:null};
+  }
+  const channels=rows.slice(0,20).filter(x=>x&&safeId(x.code,key)).map(x=>({
+   code:x.code,status:['available','partial','unavailable'].includes(x.status)?x.status:'unknown',
+   fetched_at:typeof x.fetched_at==='string'&&/^\d{4}-\d\d-\d\dT/.test(x.fetched_at)&&Number.isFinite(Date.parse(x.fetched_at))?new Date(x.fetched_at).toISOString():null,
+   latency:metric(x.latency,'ms'),throughput:metric(x.throughput,'tokens/s'),uptime:metric(x.uptime,'percent')
+  }));
+  return ok({provider:'felo',model,channels,...r.meta,notice:'Исторические метрики провайдера, не гарантия свободной мощности или доступности генерации.'});
+ }
  async function probe(model,consent,signal){
   if(consent!==true)return problem(400,'Подтверди возможное списание кредита за один тест.','consent_required');
   if(!safeId(model,key)||catalogAt===null||clock()-catalogAt>10*60*1000||!models.some(x=>x.id===model&&x.chat_probe))return problem(400,'Сначала обнови каталог и выбери текстовую модель Chat Completions из него.','model_not_catalogued');
   const protocol=models.find(x=>x.id===model).agent_protocol;
   const body={model,messages:[{role:'user',content:'Reply with exactly OK.'}],max_tokens:256,stream:false};
-  const r=await call(protocol==='messages'?'/messages':'/chat/completions',protocol==='messages'?toMessages(body):{...body,max_tokens:16},signal);
+  const r=await call(protocol==='messages'?'/messages':'/chat/completions',protocol==='messages'?body:{...body,max_tokens:16},signal);
   if(r.status!==200)return r;
   const doc=protocol==='messages'?fromMessages(r.doc):r.doc;
   const choice=doc?.choices?.[0],content=choice?.message?.content;
@@ -154,5 +208,5 @@ export function createFeloProvider({key='',enabled=false,fetcher=fetch,clock=Dat
   if(d.choices[0]?.finish_reason==='content_filter')return {status:502,error:'Felo остановил генерацию.',provider:'felo'};
   return {status:200,data:d};
  }
- return {snapshot,list,probe,completion};
+ return {snapshot,list,metrics,probe,completion};
 }

@@ -76,3 +76,43 @@ test('documented Messages routes work without protocol metadata; explicit incomp
  assert.equal(reply.status,200);assert.equal(reply.body.exact_ok,true);
  assert.equal(calls.length,2);
 });
+
+test('404 diagnostic retains route, recognized provider reason, and request ID without raw body or keys',async()=>{
+ const model='xing4.0-29b-a4b:free';let n=0;
+ const c=createFeloProvider({key:KEY,enabled:true,fetcher:async(url,opt)=>{
+  n++;if(url.endsWith('/models'))return Response.json({data:[{id:model,model_kind:'chat'}]});
+  assert.equal(url,'https://openapi.felo.ai/api/v1/messages');
+  assert.deepEqual(JSON.parse(opt.body),{model,messages:[{role:'user',content:'Reply with exactly OK.'}],max_tokens:256,stream:false});
+  return Response.json({error:{type:'not_found_error',message:'No endpoints found. '+KEY+' '+ 'unknown private data'},request_id:'probe-404-id'},{status:404});
+ }});
+ await c.list();const r=await c.probe(model,true);
+ assert.equal(r.status,404);assert.equal(r.body.upstream_code,'not_found_error');
+ assert.match(r.body.error,/POST \/api\/v1\/messages/);assert.match(r.body.error,/отсутствии доступного маршрута/);
+ assert.equal(r.body.request_id,'probe-404-id');assert.equal(r.body.upstream_status,404);
+ assert.ok(!JSON.stringify(r.body).includes(KEY));assert.ok(!JSON.stringify(r.body).includes('unknown private data'));assert.equal(n,2);
+});
+test('unrecognized upstream strings and HTML are never returned',async()=>{
+ const c=createFeloProvider({key:KEY,enabled:true,fetcher:async(url)=>url.endsWith('/models')?Response.json(models):new Response('<html>unknown private data '+KEY+'</html>',{status:404})});
+ await c.list();const r=await c.probe('text-probe:free',true);
+ assert.equal(r.status,404);assert.match(r.body.error,/Нет распознанного JSON-кода/);assert.ok(!JSON.stringify(r.body).includes(KEY));assert.ok(!JSON.stringify(r.body).includes('unknown private data'));
+});
+test('catalog recommendation respects advertised supported protocols',async()=>{
+ const c=createFeloProvider({key:KEY,enabled:true,fetcher:async()=>Response.json({data:[
+ {id:'recommended-messages',model_kind:'chat',recommended_protocol:'messages',supported_protocols:['chat_completions','messages']},
+ {id:'incompatible-messages',model_kind:'chat',recommended_protocol:'messages',supported_protocols:['chat_completions']},
+ {id:'recommended-chat',model_kind:'chat',recommended_protocol:'chat_completions',supported_protocols:['messages','chat_completions']}
+ ]})});
+ const r=await c.list();assert.deepEqual(r.body.models.map(x=>x.agent_protocol),['messages','chat','chat']);
+});
+
+test('historical metrics make one read-only documented request and expose bounded known fields',async()=>{
+ const model='xing4.0-29b-a4b:free',requests=[];
+ const c=createFeloProvider({key:KEY,enabled:true,fetcher:async(url,opt)=>{
+  requests.push([url,opt]);if(url.endsWith('/models'))return Response.json({data:[{id:model,model_kind:'chat'}]});
+  assert.equal(url,'https://openapi.felo.ai/api/platform/model-catalog/metrics?model='+encodeURIComponent(model));assert.equal(opt.method,'GET');assert.equal(opt.body,undefined);
+  return Response.json({data:{model,channels:[{code:'standard',status:'available',fetched_at:'2026-12-30T12:00:00Z',uptime:{value:97,unit:'percent',statistic:'mean_success_rate',window_seconds:3600},latency:{value:250,unit:'ms',statistic:'p50'},throughput:{value:null,unit:'tokens/s',statistic:'mean'},internal:KEY},{code:KEY,status:'available'}]}});
+ }});
+ assert.equal((await c.metrics(model)).status,400);assert.equal(requests.length,0);
+ await c.list();assert.equal((await c.metrics('unknown')).status,400);assert.equal(requests.length,1);
+ const r=await c.metrics(model);assert.equal(r.status,200);assert.equal(r.body.channels.length,1);assert.equal(r.body.channels[0].uptime.value,97);assert.equal(r.body.channels[0].throughput.value,null);assert.ok(!JSON.stringify(r.body).includes(KEY));assert.equal(requests.length,2);
+});

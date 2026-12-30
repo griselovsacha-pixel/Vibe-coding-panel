@@ -123,13 +123,13 @@ export function createRenderServer({origin,adminUser,adminPassword,sessionSecret
    if(req.method!=='GET'||!authorized||!originAllowed(req))return send(res,403,JSON.stringify({error:'Диагностика недоступна.'}),'application/json');
    return send(res,200,JSON.stringify({...runFeloDiagnostics(feloKey),...felo.snapshot()}),'application/json; charset=utf-8');
   }
-  if(['/api/felo/models','/api/felo/probe'].includes(u.pathname)){
+  if(['/api/felo/models','/api/felo/probe','/api/felo/metrics'].includes(u.pathname)){
    if(req.method!=='POST'||!authorized)return send(res,403,JSON.stringify({error:'Нужен защищённый POST.'}),'application/json');
    if(String(req.headers['content-type']||'').split(';')[0].trim().toLowerCase()!=='application/json')return send(res,400,JSON.stringify({error:'Требуется JSON.'}),'application/json');
    let input;try{input=JSON.parse((await readBody(req,2048)).toString('utf8'))}catch(e){if(e?.status===413)throw e;return send(res,400,JSON.stringify({error:'Некорректный JSON.'}),'application/json')}
    if(!input||typeof input!=='object'||Array.isArray(input))return send(res,400,JSON.stringify({error:'Некорректный запрос.'}),'application/json');
    const controller=new AbortController();res.on('close',()=>{if(!res.writableEnded)controller.abort()});
-   const result=u.pathname.endsWith('/models')?await felo.list(controller.signal):await felo.probe(input.model,input.allow_generation,controller.signal);
+   const result=u.pathname.endsWith('/models')?await felo.list(controller.signal):u.pathname.endsWith('/metrics')?await felo.metrics(input.model,controller.signal):await felo.probe(input.model,input.allow_generation,controller.signal);
    if(res.destroyed)return;
    return send(res,result.status,JSON.stringify(result.body),'application/json; charset=utf-8',result.body.retry_after?{'Retry-After':String(result.body.retry_after)}:{});
   }
