@@ -26,7 +26,15 @@ function isCloudflare1010(raw,r){
 const retryAfter=(v,now)=>{const n=/^\d+$/.test(v||'')?Number(v):Math.ceil((Date.parse(v||'')-now)/1000);return Number.isSafeInteger(n)&&n>=0?Math.max(1,n):60};
 const knownKinds=new Set(['chat','image_generation','video_generation','decisions','audio','embedding']);
 const safeProtocols=x=>Array.isArray(x)?x.filter(v=>typeof v==='string'&&/^[a-zA-Z0-9_.:/-]{1,60}$/.test(v)).slice(0,12):[];
-const explicitMessages=id=>/^(?:nemotron-3(?:\.5)?-(?:ultra|lightning|super-vl)|intellect-4)(?:[-:]|$)/i.test(id);
+// Exact routes documented by Felo's model pages; catalog metadata wins when
+// it explicitly rules out Messages. This is selection before the first request,
+// not an error-driven fallback or retry.
+const recommendedMessages=new Set([
+ 'flint-v1.0:free','flint-v1.1:free','xing4.0-29b-a4b:free',
+ 'ernie-5.5-flash-preview:free','lfm-3-1.7b:free','ling-3.2-flash:free',
+ 'dots-3-note-preview:free','inkling-2-small:free','toolcall:free'
+]);
+const explicitMessages=id=>recommendedMessages.has(id)||/^(?:nemotron-3(?:\.5)?-(?:ultra|lightning|super-vl)|intellect-4)(?:[-:]|$)/i.test(id);
 function codingProtocol(id,kind,protocols){
  if(kind!=='chat'||/:batch$|(?:image|precise-edit|video|transcrib|tts)(?:[-:/]|$)/i.test(id))return null;
  const open=protocols.some(x=>/chat[_.:/-]?completions|^openai$/i.test(x)),messages=protocols.some(x=>/^(?:anthropic[_.:/-]?)?messages$/i.test(x));

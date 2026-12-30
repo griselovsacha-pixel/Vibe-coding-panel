@@ -58,3 +58,21 @@ test('success preserves safe response text and CF-Ray, credentials redacted',asy
  await c.list();let r=await c.probe('text-probe:free',true);assert.equal(r.body.response_text,'OK');assert.equal(r.body.cf_ray,ray);
  modelResponse=KEY;r=await c.probe('text-probe:free',true);assert.ok(!JSON.stringify(r.body).includes(KEY));assert.match(r.body.response_text,/скрыт/);
 });
+
+test('documented Messages routes work without protocol metadata; explicit incompatible metadata wins',async()=>{
+ const ids=['flint-v1.0:free','flint-v1.1:free','xing4.0-29b-a4b:free','ernie-5.5-flash-preview:free','lfm-3-1.7b:free','ling-3.2-flash:free','dots-3-note-preview:free','inkling-2-small:free','toolcall:free'];
+ const calls=[];
+ const c=createFeloProvider({key:KEY,enabled:true,fetcher:async(url,opt)=>{
+  calls.push(url);
+  if(url.endsWith('/models'))return Response.json({data:ids.map(id=>({id,model_kind:'chat'})).concat([{id:'unrelated:free',model_kind:'chat'},{id:'nemotron-3.5-lightning:free',model_kind:'chat',supported_protocols:['chat_completions']}])});
+  assert.equal(url,'https://openapi.felo.ai/api/v1/messages');
+  assert.ok(ids.includes(JSON.parse(opt.body).model));
+  return Response.json({content:[{type:'text',text:'OK'}],stop_reason:'end_turn'});
+ }});
+ const r=await c.list();
+ assert.deepEqual(r.body.models.slice(0,ids.length).map(x=>x.agent_protocol),ids.map(()=> 'messages'));
+ assert.deepEqual(r.body.models.slice(-2).map(x=>x.agent_protocol),['chat','chat']);
+ const reply=await c.probe('xing4.0-29b-a4b:free',true);
+ assert.equal(reply.status,200);assert.equal(reply.body.exact_ok,true);
+ assert.equal(calls.length,2);
+});
