@@ -69,3 +69,25 @@ test('429 pauses once, resumes with same proposed files and respects cancellatio
  const stopped={id:'stop',patches:[]};await assert.rejects(()=>c.requestWithCooldown(stopped,async()=>{throw limited},signal,async()=>{throw new DOMException('Aborted','AbortError')}),e=>e.name==='AbortError');
  const long={id:'long',patches:[]};await assert.rejects(()=>c.requestWithCooldown(long,async()=>{throw Object.assign(Error('long'),{status:429,retryAfter:3600})},signal,async()=>{throw Error('must not shorten Retry-After')}),/long/);
 });
+
+test('pipeline has deterministic role order, selected skills and each stage sees only approved earlier tasks',()=>{
+ const roles=['planner','backend','frontend','reviewer'];const s={agents:roles.map(role=>({enabled:true,id:role,role,model:'fixture'})),tasks:[],tabs:[]};
+ const p={id:'p',name:'Fixture',githubSkills:[{id:'b',scope:'backend',name:'Backend',content:'rules',path:'SKILL.md',enabled:true},{id:'x',scope:'all',name:'Off',content:'rules',path:'SKILL.md',enabled:false}]};
+ let id=0;const c=vm.createContext({S:s,available:['fixture'],uid:()=>String(++id),now:()=>'',githubSkillList:p=>p.githubSkills,hasSecret:()=>false,pickRoleModel:()=> 'fixture',modelFor:t=>t.model,plan:new Set(),log:()=>{},agent:x=>s.agents.find(a=>a.id===x),addChat:()=>{},persist:()=>{},schedulePump:()=>{},render:()=>{},scrollChat:false});
+ vm.runInContext(source.slice(source.indexOf('function teamTaskTemplate('),source.indexOf('function planRequest(')),c);
+ const team=c.buildTeam(p,'Widget','original prompt','live',{summary:'plan',backend:'Data',frontend:'Interface',reviewer:'Tests',final:'Review',skills:{backend:['b','x'],frontend:['b'],reviewer:[],planner:[]}},'fixture',true);
+ assert.deepEqual(Array.from(team,t=>t.pipelineStage),['plan','backend','frontend','reviewer','final']);
+ assert.deepEqual(Array.from(team,t=>t.depends.length),[0,1,2,3,4]);assert.deepEqual(Array.from(team[1].skillIds),['b']);assert.equal(team[2].skillIds.length,0);
+ assert.equal(team[4].originalPrompt,'original prompt');assert.equal(team[4].model,'fixture');assert.equal(team[4].autoApply,true);
+});
+test('pipeline prevents overwrite of accepted previous files, reviewer restricted to test paths; final refuses unread or changed files',()=>{
+ const previous={id:'a',status:'done',pipeline:'p',patches:[{path:'backend.py'}]},t={id:'z',project:'pr',pipeline:'p',pipelineStage:'reviewer',depends:['a'],result:'',patches:[]};
+ const files={'backend.py':'a'},contexts=new Map([['z',{...files}]]),messages=[];
+ const c=vm.createContext({S:{tasks:[previous,t]},depIds:t=>t.depends,contexts,project:()=>({files}),addChat:(...v)=>messages.push(v),hasSecret:()=>false,projection:()=>null,safeFile:()=>true});
+ vm.runInContext(source.slice(source.indexOf('function priorPipelineFiles('),source.indexOf('function tool(')),c);
+ assert.match(c.stagePatch(t,'backend.py','b').error,/принадлежит/);assert.match(c.stagePatch(t,'other.py','b').error,/тестовые/);assert.equal(c.isTestPath('tests/test_demo.py'),true);
+ vm.runInContext(source.slice(source.indexOf('function finalVerdict('),source.indexOf('async function start(')),c);
+ t.pipelineStage='final';t.result=JSON.stringify({verdict:'pass',summary:'OK',missing:[]});assert.throws(()=>c.finalVerdict(t),/непроверенные/);
+ t.readFiles=['backend.py'];t.result=JSON.stringify({verdict:'pass',summary:'OK',missing:[]});c.finalVerdict(t);assert.equal(t.verdict,'pass');
+ files['backend.py']='changed';t.result=JSON.stringify({verdict:'pass',summary:'OK',missing:[]});assert.throws(()=>c.finalVerdict(t),/непроверенные/);
+});

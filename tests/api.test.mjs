@@ -50,7 +50,7 @@ test('Public GitHub skills are scoped, reviewed and immutable; no AI key forward
  let n=seen.length;assert.equal((await w.fetch(req('/api/skills/list',{repo:'http://127.0.0.1'},h))).status,400);assert.equal((await w.fetch(req('/api/skills/read',{repo,tree_sha:treeSha,path:'setup.sh',sha:blobSha},h))).status,400);assert.equal(seen.length,n);
  assert.equal((await w.fetch(req('/api/skills/read',{repo,tree_sha:treeSha,path:'other/SKILL.md',sha:blobSha},h))).status,409);
 });
-test('Skill import UI does not execute imported scripts',async()=>{const js=await (await worker.fetch(new Request(base+'/app.js'))).text();assert.match(js,/GitHub-скил включён/);assert.match(js,/function approvedSkills/);assert.match(js,/Добавить и включить/);assert.match(js,/approvedSkills\(p,role\)/)});
+test('Skill import UI does not execute imported scripts',async()=>{const js=await (await worker.fetch(new Request(base+'/app.js'))).text();assert.match(js,/GitHub-скил включён/);assert.match(js,/function approvedSkills/);assert.match(js,/Добавить и включить/);assert.match(js,/approvedSkills\(p,role,skillIds\)/)});
 
 test('provider denial distinguishes Cloudflare 1010, ambiguous 403 and rejected key', async () => {
  const cases=[
@@ -137,4 +137,17 @@ test('shared provider gate serializes all requests, spaces starts, observes cool
  time+=59999;assert.equal((await w.fetch(req('/api/models'))).status,429);assert.equal(starts.length,2);
  time+=1;assert.equal((await w.fetch(req('/api/models'))).status,200);assert.equal(starts.length,3);
  const controller=new AbortController();controller.abort();const aborted=new Request(base+'/api/models',{method:'POST',headers:auth,body:'{}',signal:controller.signal});assert.equal((await w.fetch(aborted)).status,499);assert.equal(starts.length,3);
+});
+
+test('sequential planner assigns all three roles and final audit, rejects unapproved or wrongly scoped skills',async()=>{
+ const plan={summary:'Plan',backend:'Backend contract',frontend:'UI contract',reviewer:'Test only',final:'Review original prompt and files',skills:{backend:['db'],frontend:['ui'],reviewer:[],planner:[]}};
+ const catalog=[{id:'db',name:'DB',scope:'backend',description:'Database guide'},{id:'ui',name:'UI',scope:'all',description:'UI guide'}];
+ const body={model:'mock-code',prompt:'Synthetic widget',projectName:'Demo',context:'Rules',roles:['planner','backend','frontend','reviewer'],workflow:'sequential',skillCatalog:catalog,files:['README.md']};
+ let result=plan;
+ const w=createHandler(async(url,opt)=>{const b=JSON.parse(opt.body);assert.match(b.messages[0].content,/backend FIRST, frontend SECOND/);assert.deepEqual(JSON.parse(b.messages[1].content).skillCatalog,catalog);return Response.json({choices:[{message:{content:JSON.stringify(result)}}]})});
+ let r=await w.fetch(req('/api/plan',body));assert.equal(r.status,200);assert.deepEqual((await r.json()).plan,plan);
+ result={...plan,skills:{...plan.skills,frontend:['db']}};assert.equal((await w.fetch(req('/api/plan',body))).status,502);
+ result={...plan,skills:{...plan.skills,backend:['invented']}};assert.equal((await w.fetch(req('/api/plan',body))).status,502);
+ result={...plan,final:''};assert.equal((await w.fetch(req('/api/plan',body))).status,502);
+ result={...plan,backend:''};assert.equal((await w.fetch(req('/api/plan',body))).status,502);
 });
