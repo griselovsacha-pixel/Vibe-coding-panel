@@ -7,6 +7,7 @@ import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {createHandler} from '../dist/server/index.js';
 import {runFeloDiagnostics} from './felo-diagnostics.mjs';
+import {createFeloProvider} from './felo-provider.mjs';
 const derive=promisify(scrypt);
 const loginScript=readFileSync(new URL('./login.js',import.meta.url));
 const COOKIE='harledy_session', LOGIN_COOKIE='__Host-harledy_login', TTL=8*60*60, LOGIN_TTL=600;
@@ -25,7 +26,7 @@ const send=(res,status,body,type='text/plain; charset=utf-8',extra={})=>{res.wri
 const API_BODY_MAX=600000;
 async function readBody(req,max){let n=0,parts=[];const oversized=()=>Object.assign(Error('too large'),{status:413});if(Number(req.headers['content-length']||0)>max){req.resume();throw oversized()}for await(const c of req.iterator({destroyOnReturn:false})){n+=c.length;if(n>max){req.resume();throw oversized()}parts.push(c)}return Buffer.concat(parts)}
 function cookieValue(req,name=COOKIE){const v=String(req.headers.cookie||'').split(';').map(s=>s.trim()).find(x=>x.startsWith(name+'='));return v?v.slice(name.length+1):''}
-export function createRenderServer({origin,adminUser,adminPassword,sessionSecret,iishkoKey='',githubReadToken='',feloKey='',fetcher=fetch,allowHttpForTest=false}={}){
+export function createRenderServer({origin,adminUser,adminPassword,sessionSecret,iishkoKey='',githubReadToken='',feloKey='',feloLiveEnabled=false,fetcher=fetch,allowHttpForTest=false}={}){
  const parsed=new URL(origin);if((parsed.protocol!=='https:'&&!allowHttpForTest)||parsed.username||parsed.password||parsed.pathname!=='/'||parsed.search||parsed.hash)throw Error('Valid HTTPS HARLEDY_ORIGIN or RENDER_EXTERNAL_URL required.');
  if(typeof adminUser!=='string'||!adminUser.trim()||adminUser.length>150||typeof adminPassword!=='string'||adminPassword.length<12||adminPassword.length>256||typeof sessionSecret!=='string'||sessionSecret.length<32)throw Error('Configure HARLEDY_ADMIN_USER, HARLEDY_ADMIN_PASSWORD (>=12 characters), HARLEDY_SESSION_SECRET (>=32 characters).');
  const host=parsed.host,base=parsed.origin,salt=randomBytes(16),adminHash=hash(adminUser),passwordHash=scryptSync(adminPassword,salt,32);
@@ -51,6 +52,7 @@ export function createRenderServer({origin,adminUser,adminPassword,sessionSecret
  const csrfFor=req=>signedIn(req)?signature('csrf:'+cookieValue(req)):signature('basic-csrf:'+basicDigest.toString('hex'));
  function validSessionCsrf(req,token){return isAuthorized(req)&&typeof token==='string'&&/^[A-Za-z0-9_-]{43}$/.test(token)&&equal(Buffer.from(token),Buffer.from(csrfFor(req)))}
  const worker=createHandler(fetcher);
+ const felo=createFeloProvider({key:feloKey,enabled:feloLiveEnabled,fetcher});
  let attempts=[],loginBusy=0;
  const publicAsset=new Set(['/style.css','/mascot-login.svg','/mascot.svg']);
  const server=http.createServer(async(req,res)=>{try{
@@ -119,7 +121,17 @@ export function createRenderServer({origin,adminUser,adminPassword,sessionSecret
   // Separate, owner-only Felo diagnostics. No upstream requests are performed.
   if(u.pathname==='/api/felo/diagnostics'){
    if(req.method!=='GET'||!authorized||!originAllowed(req))return send(res,403,JSON.stringify({error:'Диагностика недоступна.'}),'application/json');
-   return send(res,200,JSON.stringify(runFeloDiagnostics(feloKey)),'application/json; charset=utf-8');
+   return send(res,200,JSON.stringify({...runFeloDiagnostics(feloKey),...felo.snapshot()}),'application/json; charset=utf-8');
+  }
+  if(['/api/felo/models','/api/felo/probe'].includes(u.pathname)){
+   if(req.method!=='POST'||!authorized)return send(res,403,JSON.stringify({error:'Нужен защищённый POST.'}),'application/json');
+   if(String(req.headers['content-type']||'').split(';')[0].trim().toLowerCase()!=='application/json')return send(res,400,JSON.stringify({error:'Требуется JSON.'}),'application/json');
+   let input;try{input=JSON.parse((await readBody(req,2048)).toString('utf8'))}catch(e){if(e?.status===413)throw e;return send(res,400,JSON.stringify({error:'Некорректный JSON.'}),'application/json')}
+   if(!input||typeof input!=='object'||Array.isArray(input))return send(res,400,JSON.stringify({error:'Некорректный запрос.'}),'application/json');
+   const controller=new AbortController();res.on('close',()=>{if(!res.writableEnded)controller.abort()});
+   const result=u.pathname.endsWith('/models')?await felo.list(controller.signal):await felo.probe(input.model,input.allow_generation,controller.signal);
+   if(res.destroyed)return;
+   return send(res,result.status,JSON.stringify(result.body),'application/json; charset=utf-8',result.body.retry_after?{'Retry-After':String(result.body.retry_after)}:{});
   }
   // Never forward spoofable identity, Host, Cookie, Authorization or proxy headers.
   const h=new Headers();for(const name of ['origin','content-type','x-harledy-key','x-harledy-github-token'])if(req.headers[name])h.set(name,String(req.headers[name]));
@@ -135,7 +147,7 @@ export function createRenderServer({origin,adminUser,adminPassword,sessionSecret
  server.requestTimeout=60000;server.headersTimeout=10000;server.keepAliveTimeout=5000;return server;
 }
 if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
- try{const server=createRenderServer({origin:process.env.HARLEDY_ORIGIN||process.env.RENDER_EXTERNAL_URL,adminUser:process.env.HARLEDY_ADMIN_USER,adminPassword:process.env.HARLEDY_ADMIN_PASSWORD,sessionSecret:process.env.HARLEDY_SESSION_SECRET,iishkoKey:process.env.IISHKO_API_KEY||'',githubReadToken:process.env.GITHUB_READ_TOKEN||'',feloKey:process.env.FELO_API_KEY||''});
+ try{const server=createRenderServer({origin:process.env.HARLEDY_ORIGIN||process.env.RENDER_EXTERNAL_URL,adminUser:process.env.HARLEDY_ADMIN_USER,adminPassword:process.env.HARLEDY_ADMIN_PASSWORD,sessionSecret:process.env.HARLEDY_SESSION_SECRET,iishkoKey:process.env.IISHKO_API_KEY||'',githubReadToken:process.env.GITHUB_READ_TOKEN||'',feloKey:process.env.FELO_API_KEY||'',feloLiveEnabled:process.env.FELO_LIVE_ENABLED==='true'});
  let port=Number(process.env.PORT||10000);if(!Number.isInteger(port)||port<1||port>65535)throw Error('Invalid PORT');
  server.listen(port,'0.0.0.0',()=>console.log('Harledy ready on PORT '+port));process.once('SIGTERM',()=>server.close(()=>process.exit(0)));
  }catch(e){console.error('Harledy configuration error: '+(e instanceof Error?e.message:'invalid configuration'));process.exitCode=1}

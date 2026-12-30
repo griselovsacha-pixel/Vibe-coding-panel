@@ -182,8 +182,8 @@ test('premature prose cannot unlock next stage; one recovery asks to finish miss
 test('Felo settings card shows offline-only diagnostic and never sends API keys',async()=>{
  const box={textContent:'',isConnected:true},calls=[];
  const c=vm.createContext({$:s=>s==='#felo-diagnostic-state'?box:null,section:(name,body)=>name+body,btn:(label,action)=>label+action,parseApiResponse:async r=>r.json(),fetch:async(path,opts)=>{calls.push([path,opts]);return {json:async()=>({provider:'felo',key_status:'configured',key_verified:false,live_enabled:false,offline:true,passed:14,total:14})}}});
- vm.runInContext(source.slice(source.indexOf('function feloDiagnosticsCard('),source.indexOf('function logs(')),c);
- assert.match(c.feloDiagnosticsCard(),/FELO_API_KEY/);assert.match(c.feloDiagnosticsCard(),/запросы к моделям отключены/i);
+ vm.runInContext(source.slice(source.indexOf('let feloOnline='),source.indexOf('function logs(')),c);
+ assert.match(c.feloDiagnosticsCard(),/FELO_API_KEY/);assert.match(c.feloDiagnosticsCard(),/может расходовать кредиты/i);
  assert.match(source,/'felo-diagnostics':feloDiagnostics/);assert.match(source,/\+feloDiagnosticsCard\(\)/);
  await c.feloDiagnostics();
  assert.equal(calls.length,1);assert.equal(calls[0][0],'/api/felo/diagnostics');
@@ -194,4 +194,15 @@ test('Felo credentials are excluded from project context by UI secret guard',()=
  vm.runInContext(source.slice(source.indexOf('function hasSecret('),source.indexOf('function safeFile(')),c);
  assert.equal(c.hasSecret('fk-'+ 'Y'.repeat(40)),true);
  assert.equal(c.hasSecret('FELO_API_KEY'),false);
+});
+test('Felo live UI lists catalog, asks confirmation, sends only synthetic model probe',async()=>{
+ const boxes={'#felo-diagnostic-state':{textContent:'',isConnected:true},'#felo-list-button':{disabled:true},'#felo-live-result':{textContent:'',isConnected:true},'#felo-catalog':{textContent:'',innerHTML:'',isConnected:true},'#felo-model':{value:'fixture-chat'}};
+ const calls=[],dialogs=[],scheduled=[];
+ const c=vm.createContext({$:s=>boxes[s],section:(name,body)=>name+body,btn:(label,action)=>label+action,E:x=>String(x),modal:(...v)=>dialogs.push(v),setTimeout:fn=>scheduled.push(fn),document:{body:{dataset:{auth:'render',csrf:'fixture-csrf'}}},parseApiResponse:async r=>r.json(),fetch:async(path,opts)=>{calls.push({path,opts});return {json:async()=>path.endsWith('/diagnostics')?{provider:'felo',offline:true,key_status:'configured',live_enabled:true,passed:14,total:14}:path.endsWith('/models')?{provider:'felo',catalog_verified:true,models:[{id:'fixture-chat',kind:'chat',chat_probe:true}],elapsed_ms:5}:{provider:'felo',http_status:200,exact_ok:true,elapsed_ms:8,total_tokens:10}}}});
+ vm.runInContext(source.slice(source.indexOf('let feloOnline='),source.indexOf('function logs(')),c);
+ await c.feloDiagnostics();assert.equal(boxes['#felo-list-button'].disabled,false);await c.feloList();
+ assert.match(boxes['#felo-catalog'].innerHTML,/fixture-chat/);assert.equal(calls.length,2);c.feloProbe();
+ assert.equal(dialogs.length,1);assert.equal(calls.length,2);assert.match(dialogs[0][1],/возможна оплата/i);
+ dialogs[0][2]();await scheduled[0]();assert.equal(calls.length,3);assert.equal(calls[2].path,'/api/felo/probe');
+ assert.deepEqual(JSON.parse(calls[2].opts.body),{model:'fixture-chat',allow_generation:true});assert.equal(calls[2].opts.headers.Authorization,undefined);assert.match(boxes['#felo-live-result'].textContent,/HTTP 200/);
 });

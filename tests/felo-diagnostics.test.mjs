@@ -39,3 +39,30 @@ test('Felo endpoint is authenticated, local-only, read-only, and ignores supplie
  assert.equal((await q('/api/felo/chat',{Authorization,'X-Harledy-CSRF':csrf,'Content-Type':'application/json'},'POST','{}')).status,404);
  assert.equal(calls,0);
 });
+test('enabled live catalog/probe routes enforce owner session and CSRF, with one mock Felo request', async t=>{
+ const origin='https://harledy.test',adminUser='qa',adminPassword='synthetic-qa-password',sessionSecret='s'.repeat(40);
+ const calls=[];const server=createRenderServer({origin,adminUser,adminPassword,sessionSecret,feloKey:testKey,feloLiveEnabled:true,fetcher:async(url,opts)=>{
+  calls.push({url,opts});assert.equal(opts.headers.Authorization,'Bearer '+testKey);
+  if(url.endsWith('/models'))return Response.json({data:[{id:'fixture-chat',model_kind:'chat'}]});
+  return Response.json({choices:[{message:{content:'OK'},finish_reason:'stop'}]});
+ }});
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
+ const q=(path,headers={},method='GET',body)=>new Promise((resolve,reject)=>{
+  const req=http.request('http://127.0.0.1:'+server.address().port+path,{method,headers:{Host:'harledy.test',...headers}},res=>{
+   let parts=[];res.on('data',c=>parts.push(c));res.on('end',()=>resolve({status:res.statusCode,body:Buffer.concat(parts).toString()}))});
+  req.on('error',reject);req.end(body);
+ });
+ assert.equal((await q('/api/felo/models',{},'POST','{}')).status,401);
+ const Authorization='Basic '+Buffer.from(adminUser+':'+adminPassword).toString('base64');
+ assert.equal((await q('/basic-login',{Authorization})).status,303);
+ const csrf=(await q('/',{Authorization})).body.match(/data-csrf="([^"]+)"/)[1];
+ assert.equal((await q('/api/felo/models',{Authorization},'POST','{}')).status,403);
+ assert.equal((await q('/api/felo/models',{Authorization})).status,403);
+ const h={Authorization,'X-Harledy-CSRF':csrf,'Content-Type':'application/json'};
+ assert.equal((await q('/api/felo/models',{...h,Origin:'https://foreign.test'},'POST','{}')).status,403);
+ assert.equal(calls.length,0);
+ const catalog=await q('/api/felo/models',h,'POST','{}');assert.equal(catalog.status,200);assert.equal(JSON.parse(catalog.body).models[0].id,'fixture-chat');assert.ok(!catalog.body.includes(testKey));
+ assert.equal((await q('/api/felo/probe',h,'POST',JSON.stringify({model:'fixture-chat'}))).status,400);assert.equal(calls.length,1);
+ const probe=await q('/api/felo/probe',h,'POST',JSON.stringify({model:'fixture-chat',allow_generation:true}));assert.equal(probe.status,200);assert.equal(JSON.parse(probe.body).exact_ok,true);
+ assert.equal(calls.length,2);assert.ok(calls.every(c=>c.url.startsWith('https://openapi.felo.ai/api/v1/')));
+});
