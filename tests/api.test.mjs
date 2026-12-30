@@ -84,3 +84,42 @@ test('malformed upstream 200 is diagnosed as a provider-format error, not a netw
  const r=await w.fetch(req('/api/probe',{model:'mock-code'}));assert.equal(r.status,502);
  const d=await r.json();assert.match(d.error,/IishkoAI вернул не JSON/);assert.doesNotMatch(d.error,/private-fixture/);
 });
+
+test('generation survives old 45s cutoff but stops once after 180s',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ let calls=0,entered;let enteredPromise=new Promise(r=>entered=r);
+ const w=createHandler(async(url,opt)=>{calls++;entered();return new Promise((resolve,reject)=>{const timer=setTimeout(()=>resolve(Response.json({choices:[{message:{content:'OK'}}]})),50000);opt.signal.addEventListener('abort',()=>{clearTimeout(timer);reject(new DOMException('Aborted','AbortError'))},{once:true})})});
+ const request=w.fetch(req('/api/chat',{model:'mock-code',messages:[{role:'user',content:'sample'}]}));
+ await enteredPromise;t.mock.timers.tick(50000);const r=await request;assert.equal(r.status,200);assert.equal((await r.json()).message.content,'OK');assert.equal(calls,1);
+ let started;const startedPromise=new Promise(r=>started=r);
+ const slow=createHandler(async(url,opt)=>{calls++;started();return new Promise((resolve,reject)=>opt.signal.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true}))});
+ const p=slow.fetch(req('/api/chat',{model:'mock-code',messages:[{role:'user',content:'sample'}]}));await startedPromise;
+ t.mock.timers.tick(180000);const timed=await p;assert.equal(timed.status,504);assert.match((await timed.json()).error,/180 с/);assert.equal(calls,2);
+});
+test('cancelling a client request propagates to provider and is not retried',async()=>{
+ let entered,observed=false,called=0;const ready=new Promise(r=>entered=r),controller=new AbortController();
+ const w=createHandler(async(url,opt)=>{called++;entered();return new Promise((resolve,reject)=>opt.signal.addEventListener('abort',()=>{observed=true;reject(new DOMException('Aborted','AbortError'))},{once:true}))});
+ const request=new Request(base+'/api/chat',{method:'POST',headers:auth,body:JSON.stringify({model:'mock-code',messages:[{role:'user',content:'sample'}]}),signal:controller.signal});
+ const p=w.fetch(request);await ready;controller.abort();const r=await p;assert.equal(r.status,499);assert.match((await r.json()).error,/отменён/);assert.equal(observed,true);assert.equal(called,1);
+});
+test('model cutoff is not passed to browser as successful code or plan',async()=>{
+ for(const finish_reason of ['length','content_filter']){
+ const w=createHandler(async()=>Response.json({choices:[{finish_reason,message:{content:'Incomplete',tool_calls:[{id:'1',type:'function',function:{name:'propose_file',arguments:'{"path":"demo.py","content":"print(1)"}'}}]}}]}));
+ const r=await w.fetch(req('/api/chat',{model:'mock-code',messages:[{role:'user',content:'sample'}]}));assert.equal(r.status,502);assert.equal((await r.json()).message,undefined);
+ }
+});
+test('Hamer accepts one fenced valid JSON plan and rejects duplicate plans',async()=>{
+ const plan={summary:'План',frontend:'UI',backend:'API',reviewer:'Проверить'};
+ const body={model:'mock-code',prompt:'Сделай сайт',projectName:'Demo',roles:['frontend','backend','reviewer']};
+ const ticks=String.fromCharCode(96).repeat(3),fence='Единственный план:\n'+ticks+'json\n'+JSON.stringify(plan)+'\n'+ticks;
+ const w=createHandler(async(url,opt)=>{assert.equal(JSON.parse(opt.body).max_tokens,4096);return Response.json({choices:[{message:{content:fence}}]})});
+ const r=await w.fetch(req('/api/plan',body));assert.equal(r.status,200);assert.deepEqual((await r.json()).plan,plan);
+ const dup=createHandler(async()=>Response.json({choices:[{message:{content:fence+'\n'+fence}}]}));assert.equal((await dup.fetch(req('/api/plan',body))).status,502);
+});
+test('provider tool calls must be complete, unique, allowed and secret-free',async()=>{
+ const good={id:'one',type:'function',function:{name:'propose_file',arguments:'{"path":"demo.py","content":"print(1)"}'}};
+ for(const tool_calls of [[good,good],[{...good,function:{...good.function,arguments:JSON.stringify({path:'demo.py',content:'password = "abcdefghij"'})}}],Array.from({length:7},(_,i)=>({...good,id:String(i)}))]){
+  const w=createHandler(async()=>Response.json({choices:[{message:{content:null,tool_calls}}]}));
+  const r=await w.fetch(req('/api/chat',{model:'mock-code',messages:[{role:'user',content:'sample'}]}));assert.equal(r.status,502);assert.equal((await r.json()).message,undefined);
+ }
+});

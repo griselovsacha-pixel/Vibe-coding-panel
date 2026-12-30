@@ -42,3 +42,18 @@ test('unknown future text model is used only if present; image-only key cannot s
  let h=harness({models:['future-text-model']});h.c.S.agents=[{id:'a',role:'planner',model:'gpt-6.3-astra'}];await h.c.bootProvider();assert.equal(h.c.S.agents[0].model,'future-text-model');
  h=harness({models:['recraft/recraft-v4.1-flash']});await h.c.bootProvider();assert.equal(h.c.connected,false);assert.match(h.c.connectionError,/нет доступных текстовых моделей/);
 });
+
+test('coding task cannot report success when model has not actually proposed a file',async()=>{
+ const task={id:'x',agent:'a',project:'p',prompt:'write file',patches:[],calls:0},stats={calls:0,tokens:0};
+ const c=vm.createContext({agent:()=>({role:'backend',description:'code'}),project:()=>({name:'demo'}),depIds:()=>[],S:{settings:{perTask:3,cap:20},tasks:[task]},metaContexts:new Map(),refSnapshots:new Map(),day:()=>stats,persist:()=>{},log:()=>{},isModal:true,route:'working',modelFor:()=> 'mock-code',api:async()=>({message:{content:'Работа якобы готова'}}),hasSecret:()=>false,DOMException,JSON});
+ vm.runInContext(source.slice(source.indexOf('function refreshRunProgress('),source.indexOf('async function start(')),c);
+ await assert.rejects(()=>c.runLive(task,new AbortController().signal),/не предложил ни одного файла/);
+ assert.equal(task.patches.length,0);
+});
+test('partial review keeps incomplete status and blocks conflict overwrite',()=>{
+ const path='demo.py',p={files:{[path]:'old'},history:[]},t={id:'x',project:'p',agent:'a',status:'failed',note:'timeout',patches:[{path,before:'old',after:'new'}]};
+ const c=vm.createContext({S:{tasks:[t]},project:()=>p,agent:()=>({name:'QA'}),syncEditor:()=>true,safeFile:()=>true,fits:()=>true,now:()=>'' ,log:()=>{},render:()=>{},persist:()=>{},flash:()=>{},schedulePump:()=>{},rememberReport:()=>{throw Error('partial cannot mark a report complete')}});
+ vm.runInContext(source.slice(source.indexOf('function apply('),source.indexOf('function schedulePump(')),c);
+ p.files[path]='other';c.apply('x',true);assert.equal(p.files[path],'other');assert.equal(t.patches.length,1);
+ p.files[path]='old';c.apply('x',true);assert.equal(p.files[path],'new');assert.equal(t.status,'failed');assert.equal(t.patches.length,0);assert.equal(p.history.length,1);
+});

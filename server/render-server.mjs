@@ -122,7 +122,7 @@ export function createRenderServer({origin,adminUser,adminPassword,sessionSecret
   let controller=new AbortController();res.on('close',()=>{if(!res.writableEnded)controller.abort()});
   const request=new Request(base+u.pathname+u.search,{method:req.method,headers:h,...(body?{body}:{}),signal:controller.signal});
   const r=await worker.fetch(request,{IISHKO_API_KEY:iishkoKey,GITHUB_READ_TOKEN:githubReadToken});
-  let out=Buffer.from(await r.arrayBuffer());if(authorized&&u.pathname==='/'&&req.method==='GET'){out=Buffer.from(out.toString('utf8').replace('<body>','<body data-auth="render" data-csrf="'+csrfFor(req)+'">'))}
+  if(res.destroyed)return;let out=Buffer.from(await r.arrayBuffer());if(authorized&&u.pathname==='/'&&req.method==='GET'){out=Buffer.from(out.toString('utf8').replace('<body>','<body data-auth="render" data-csrf="'+csrfFor(req)+'">'))}
   const rh=Object.fromEntries(r.headers);delete rh['content-length'];delete rh['referrer-policy'];const csp=String(rh['content-security-policy']||headers['Content-Security-Policy']).replace(/frame-ancestors[^;]*/,"frame-ancestors 'none'");
   res.writeHead(r.status,{...headers,...rh,'Content-Security-Policy':csp,'X-Frame-Options':'DENY','Strict-Transport-Security':'max-age=31536000'});res.end(out);
  }catch(e){if(!res.headersSent){const status=e?.status===413?413:500;const isApi=req.url?.startsWith('/api/');const message=status===413?'Превышен допустимый объём запроса. Разбей задачу на части.':'Внутренняя ошибка Harledy. Повтори позже.';if(isApi)send(res,status,JSON.stringify({error:message}),'application/json; charset=utf-8');else send(res,status,message)}else res.end()}});
