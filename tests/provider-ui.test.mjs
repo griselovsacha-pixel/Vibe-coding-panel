@@ -5,7 +5,8 @@ import vm from 'node:vm';
 const source=readFileSync(new URL('../ui/app.js',import.meta.url),'utf8');
 function harness({key=true,models=['demo-model'],error=null,status=200}={}){
  const calls=[],notices=[],messages=[],dialogs=[];
- const c=vm.createContext({sessionKey:'',connected:false,available:[],tested:{},serverKey:false,connecting:false,checkingStatus:true,connectionError:'',active:new Map(),plan:new Set(),chatCtrl:null,route:'chat',pendingEditor:null,chatSelection:'demo-model',flash:m=>notices.push(m),log:()=>{},render:()=>{},go:()=>{},$:()=>null,fetch:async()=>({ok:status===200,status,json:async()=>({server_key:key})}),api:async(path)=>{calls.push(path);if(error)throw Error(error);return {models}},read:()=>({id:'project',name:'Test'}),hasSecret:()=>false,addChat:(...m)=>messages.push(m),modal:(...m)=>dialogs.push(m),E:x=>x});
+ const c=vm.createContext({S:{agents:[],tasks:[]},persist:()=>{},sessionKey:'',connected:false,available:[],tested:{},serverKey:false,connecting:false,checkingStatus:true,connectionError:'',active:new Map(),plan:new Set(),chatCtrl:null,route:'chat',pendingEditor:null,chatSelection:'demo-model',flash:m=>notices.push(m),log:()=>{},render:()=>{},go:()=>{},$:()=>null,fetch:async()=>({ok:status===200,status,json:async()=>({server_key:key})}),api:async(path)=>{calls.push(path);if(error)throw Error(error);return {models}},read:()=>({id:'project',name:'Test'}),hasSecret:()=>false,addChat:(...m)=>messages.push(m),modal:(...m)=>dialogs.push(m),E:x=>x});
+ vm.runInContext(source.slice(source.indexOf('const roleModelPreferences='),source.indexOf('const roles=')),c);
  vm.runInContext(source.slice(source.indexOf('async function connect('),source.indexOf('function stop(')),c);
  vm.runInContext(source.slice(source.indexOf('function planRequest('),source.indexOf('function launchDraft(')),c);
  return {c,calls,notices,messages,dialogs};
@@ -23,4 +24,21 @@ test('API errors keep HTTP status even for non-JSON proxy replies and never show
  }
  await assert.rejects(()=>c.parseApiResponse(Response.json({error:'Тестовый лимит'},{status:429})),e=>e.status===429&&e.message.includes('Тестовый лимит'));
  assert.deepEqual(await c.parseApiResponse(Response.json({message:{content:'OK'}})),{message:{content:'OK'}});
+});
+
+test('catalog refresh repairs obsolete agent and retryable task models, preserves valid choices and completed history',async()=>{
+ const models=['bytedance-seed/seedream-5-0-flash','recraft/recraft-v4.1-flash','glm-5.4','glm-5.3','glm-5.3-flash','qwen3.8-omni-flash'];
+ const h=harness({models});
+ h.c.S.agents=[{id:'p',role:'planner',enabled:true,model:'gpt-6.3-astra'},{id:'f',role:'frontend',model:'qwen3.8-27b'},{id:'b',role:'backend',model:'qwen3.8-27b'},{id:'r',role:'reviewer',model:'glm-5.3-flash'},{id:'c',role:'custom',model:'qwen3.8-omni-flash'}];
+ h.c.S.tasks=[{agent:'p',mode:'live',status:'failed',model:'gpt-6.3-astra'},{agent:'f',mode:'live',status:'queued',model:'qwen3.8-27b'},{agent:'b',mode:'live',status:'done',model:'gpt-6.3-astra'},{agent:'r',mode:'live',status:'queued',model:'glm-5.3'}];
+ h.c.chatSelection='gpt-6.3-astra';
+ await h.c.bootProvider();
+ assert.equal(h.c.connected,true);assert.equal(h.c.chatSelection,'glm-5.3');
+ assert.deepEqual(h.c.S.agents.map(a=>a.model),['glm-5.3','glm-5.4','glm-5.3','glm-5.3-flash','qwen3.8-omni-flash']);
+ assert.deepEqual(h.c.S.tasks.map(t=>t.model),['glm-5.3','glm-5.4','gpt-6.3-astra','glm-5.3']);
+ assert.equal(h.c.available.length,4);assert.ok(!h.c.available.some(m=>m.includes('seedream')||m.includes('recraft')));
+});
+test('unknown future text model is used only if present; image-only key cannot start coding',async()=>{
+ let h=harness({models:['future-text-model']});h.c.S.agents=[{id:'a',role:'planner',model:'gpt-6.3-astra'}];await h.c.bootProvider();assert.equal(h.c.S.agents[0].model,'future-text-model');
+ h=harness({models:['recraft/recraft-v4.1-flash']});await h.c.bootProvider();assert.equal(h.c.connected,false);assert.match(h.c.connectionError,/нет доступных текстовых моделей/);
 });
