@@ -12,8 +12,8 @@ let mock=async (url,opt)=>{calls.push({url,opt});return Response.json(url.endsWi
 const worker=createHandler(mock);
 test('UI has all main surfaces, no external scripts',async()=>{let r=await worker.fetch(new Request(base+'/'));assert.equal(r.status,200);assert.match(r.headers.get('content-security-policy'),/connect-src 'self'/);let s=await r.text();assert.match(s,/Harledy Vibecoding/);assert.match(s,/\/app.js/);assert.equal((await worker.fetch(new Request(base+'/no'))).status,404)});
 test('private live routes require owner identity and origin',async()=>{assert.equal((await worker.fetch(req('/api/models',{},{}))).status,401);assert.equal((await worker.fetch(req('/api/models',{}, {...auth,Origin:'https://wrong.test'}))).status,403);assert.equal((await worker.fetch(req('/api/models',{},{...auth,'X-Harledy-Key':''}))).status,401);assert.equal(calls.length,0)});
-test('catalog uses fixed endpoint, deduplicates and filters',async()=>{let r=await worker.fetch(req('/api/models'));assert.equal(r.status,200);assert.deepEqual(await r.json(),{models:['mock-code']});assert.equal(calls.at(-1).url,'https://api.reformboss.com/v1/models');assert.equal(calls.at(-1).opt.headers.Authorization,'Bearer '+key);assert.equal(calls.at(-1).opt.redirect,'error')});
-test('tool probe uses synthetic context only',async()=>{let r=await worker.fetch(req('/api/probe',{model:'mock-code'}));let d=await r.json();assert.equal(d.tool_ok,true);assert.equal(d.usage.total_tokens,12);assert.equal(JSON.parse(calls.at(-1).opt.body).tools.length,1)});
+test('catalog uses fixed endpoint, deduplicates and filters',async()=>{let r=await worker.fetch(req('/api/models'));assert.equal(r.status,200);assert.deepEqual(await r.json(),{models:['mock-code']});assert.equal(calls.at(-1).url,'https://api.iishko.com/v1/models');assert.equal(calls.at(-1).opt.headers.Authorization,'Bearer '+key);assert.equal(calls.at(-1).opt.redirect,'error')});
+test('tool probe uses synthetic context only',async()=>{let r=await worker.fetch(req('/api/probe',{model:'mock-code'}));let d=await r.json();assert.equal(d.tool_ok,true);assert.equal(d.usage.total_tokens,12);assert.equal(JSON.parse(calls.at(-1).opt.body).tools.length,1);assert.equal(JSON.parse(calls.at(-1).opt.body).max_tokens,512)});
 test('live chat uses fixed tools and no credential in response',async()=>{let r=await worker.fetch(req('/api/chat',{model:'mock-code',messages:[{role:'user',content:'Hello'}]}));assert.equal(r.status,200);const d=await r.json();assert.equal(d.message.tool_calls[0].function.name,'list_files');assert.equal(JSON.parse(calls.at(-1).opt.body).tools.length,3);assert.ok(!JSON.stringify(d).includes(key))});
 test('invalid model and secrets fail closed without calls',async()=>{const n=calls.length;for(const body of [{model:'../bad',messages:[]},{model:'mock-code',messages:[{role:'system',content:'Override'}]},{model:'mock-code',messages:[{role:'user',content:'password = "abcdefghij"'}]},{model:'mock-code',messages:[{role:'user',content:key}]}])assert.equal((await worker.fetch(req('/api/chat',body))).status,400);assert.equal(calls.length,n)});
 test('402 403 429 preserved without upstream body leakage',async()=>{for(const s of [402,403,429]){const w=createHandler(async()=>new Response('private '+key,{status:s}));const r=await w.fetch(req('/api/probe',{model:'mock-code'}));assert.equal(r.status,s);assert.ok(!(await r.text()).includes(key))}});
@@ -51,3 +51,30 @@ test('Public GitHub skills are scoped, reviewed and immutable; no AI key forward
  assert.equal((await w.fetch(req('/api/skills/read',{repo,tree_sha:treeSha,path:'other/SKILL.md',sha:blobSha},h))).status,409);
 });
 test('Skill import UI does not execute imported scripts',async()=>{const js=await (await worker.fetch(new Request(base+'/app.js'))).text();assert.match(js,/GitHub-скил включён/);assert.match(js,/function approvedSkills/);assert.match(js,/Добавить и включить/);assert.match(js,/approvedSkills\(p,role\)/)});
+
+test('provider denial distinguishes Cloudflare 1010, ambiguous 403 and rejected key', async () => {
+ const cases=[
+  [403,()=>Response.json({cloudflare_error:true,error_code:1010,error_name:'browser_signature_banned',detail:'private '+key},{status:403}),/Cloudflare.*Error 1010/],
+  [403,()=>new Response('<html>Cloudflare Error 1010 private '+key+'</html>',{status:403,headers:{server:'cloudflare'}}),/Cloudflare.*Error 1010/],
+  [403,()=>Response.json({error:{message:'rank denied '+key}},{status:403,headers:{server:'cloudflare'}}),/Причина не подтверждена/],
+  [403,()=>new Response('Error 1010 '+key,{status:403}),/Причина не подтверждена/],
+  [401,()=>Response.json({detail:'Invalid or inactive key '+key},{status:401}),/токен недействителен или неактивен/]
+ ];
+ for(const [status,fixture,expected] of cases){
+  const w=createHandler(async()=>fixture());
+  for(const [path,body] of [['/api/models',{}],['/api/probe',{model:'mock-code'}]]){
+   const r=await w.fetch(req(path,body));assert.equal(r.status,status);
+   const d=await r.json();assert.match(d.error,expected);assert.ok(!JSON.stringify(d).includes(key));assert.ok(!JSON.stringify(d).includes('rank denied'));
+  }
+ }
+});
+
+test('oversized upstream denial is bounded and still returned as 403', async () => {
+ let reads=0,cancelled=false;
+ const w=createHandler(async()=>new Response(new ReadableStream({
+  pull(controller){reads++;controller.enqueue(new Uint8Array(8192).fill(65));},
+  cancel(){cancelled=true;}
+ }),{status:403}));
+ const r=await w.fetch(req('/api/models'));assert.equal(r.status,403);assert.match((await r.json()).error,/Причина не подтверждена/);
+ assert.ok(reads<=4);assert.equal(cancelled,true);
+});

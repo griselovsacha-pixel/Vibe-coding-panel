@@ -1,5 +1,5 @@
 // Compiled with the UI assets in scripts/compile.mjs. No third-party dependencies.
-const BASE='https://api.reformboss.com/v1';
+const BASE='https://api.iishko.com/v1';
 const MODEL=/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
 const secret=/-----BEGIN [^-]*PRIVATE KEY-----|\b\d{7,12}:[A-Za-z0-9_-]{30,}\b|(?:api[_-]?key|token|password|secret|database_url|session_string)\s*[:=]\s*["'][^"']{8,}["']|(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?):\/\/[^\s]+:[^\s]+@|\b(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,})\b/i;
 const tools=[
@@ -12,11 +12,29 @@ const security={'cache-control':'no-store','x-content-type-options':'nosniff','r
 const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{...security,'content-type':'application/json; charset=utf-8'}});
 const error=(error,status)=>json({error},status);
 const validModel=m=>typeof m==='string'&&MODEL.test(m)&&!m.includes('..');
-const fail=s=>({400:'Некорректный запрос или модель не поддерживает инструменты.',401:'IishkoAI: токен недействителен или неактивен (HTTP 401). Проверь статус ключа в Mini App.',402:'Исчерпана квота или баланс API.',403:'Модель или прямой API недоступны для этого ключа/ранга.',404:'Модель или API-эндпоинт недоступны.',429:'Превышен лимит запросов или параллельности. Повторите позже.'}[s]||'Шлюз IishkoAI временно недоступен.');
+const fail=s=>({400:'Некорректный запрос или модель не поддерживает инструменты.',401:'IishkoAI: токен недействителен или неактивен (HTTP 401). Проверь статус ключа в Mini App.',402:'Исчерпана квота или баланс API.',403:'IishkoAI отклонил запрос (HTTP 403). Причина не подтверждена: проверь разрешения и состояние провайдера.',404:'Модель или API-эндпоинт недоступны.',429:'Превышен лимит запросов или параллельности. Повторите позже.'}[s]||'Шлюз IishkoAI временно недоступен.');
 function keyFrom(request,env){const k=request.headers.get('X-Harledy-Key')||env?.IISHKO_API_KEY||'';return typeof k==='string'&&k.length>=8&&k.length<=512&&!/[\s\u0000-\u001F]/.test(k)?k:''}
 function safeMessages(value,key){if(!Array.isArray(value)||!value.length||value.length>80)return false;const raw=JSON.stringify(value);if(raw.length>180000||raw.includes(key)||secret.test(raw.replace(/\\"/g,'"')))return false;return value.every(m=>{if(!m||typeof m!=='object'||!['user','assistant','tool'].includes(m.role))return false;if(m.content!==null&&typeof m.content!=='string')return false;if(typeof m.content==='string'&&(m.content.length>55000||secret.test(m.content)))return false;if(m.role==='tool'&&(typeof m.tool_call_id!=='string'||m.tool_call_id.length>150))return false;if(m.tool_calls){if(m.role!=='assistant'||!Array.isArray(m.tool_calls)||m.tool_calls.length>6)return false;for(const c of m.tool_calls){if(!c||c.type!=='function'||typeof c.id!=='string'||c.id.length>150||!tools.some(t=>t.function.name===c.function?.name)||typeof c.function.arguments!=='string'||c.function.arguments.length>55000||secret.test(c.function.arguments.replace(/\\"/g,'"')))return false}}return true})}
 function sanitizeMessage(m,key){if(!m||typeof m!=='object')return null;let redact=t=>String(t??'').split(key).join('[redacted]');let result={role:'assistant',content:typeof m.content==='string'?redact(m.content).slice(0,18000):null};if(Array.isArray(m.tool_calls)){let calls=m.tool_calls.slice(0,6);if(calls.some(c=>typeof c?.id!=='string'||!tools.some(t=>t.function.name===c?.function?.name)||typeof c.function.arguments!=='string'||c.function.arguments.length>55000||c.function.arguments.includes(key)))return null;result.tool_calls=calls.map(c=>({id:c.id.slice(0,150),type:'function',function:{name:c.function.name,arguments:c.function.arguments}}))}return result}
-async function upstream(path,key,body,fetcher=fetch){const ac=new AbortController();let timeout=setTimeout(()=>ac.abort(),45000);try{let r=await fetcher(BASE+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+key,Accept:'application/json',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,redirect:'error',signal:ac.signal});if(!r.ok)return {error:fail(r.status),status:r.status>=400&&r.status<500?r.status:502};let raw=await r.text();if(raw.length>1000000)return {error:'Ответ шлюза превышает предел.',status:502};let d=JSON.parse(raw);return {data:d,status:200}}catch(e){return {error:e.name==='AbortError'?'Тайм-аут IishkoAI (45 с).':'Не удалось связаться с IishkoAI.',status:502}}finally{clearTimeout(timeout)}}
+// Read only a bounded error prefix. Never return raw upstream errors or credentials.
+async function deniedReason(response){
+ const fallback=fail(403),reader=response.body?.getReader();if(!reader)return fallback;
+ const max=16384,decoder=new TextDecoder();let size=0,raw='';
+ try{
+  while(size<max){
+   const {done,value}=await reader.read();if(done)break;
+   const part=value.subarray(0,max-size);size+=part.byteLength;
+   raw+=decoder.decode(part,{stream:true});
+  }
+  raw+=decoder.decode();
+  let data;try{data=JSON.parse(raw)}catch{}
+  const json1010=data?.cloudflare_error===true&&String(data?.error_code)==='1010'&&data?.error_name==='browser_signature_banned';
+  const cfHeader=/cloudflare/i.test(response.headers.get('server')||'')||!!response.headers.get('cf-ray');
+  const html1010=cfHeader&&/cloudflare/i.test(raw)&&/error\s*(?:code\s*[:#]?\s*)?1010\b/i.test(raw);
+  return json1010||html1010?'Cloudflare отклонил клиент IishkoAI (HTTP 403, Error 1010). Это не проверка ключа. Обратись в поддержку провайдера.':fallback;
+ }catch{return fallback}finally{reader.cancel().catch(()=>{});}
+}
+async function upstream(path,key,body,fetcher=fetch){const ac=new AbortController();let timeout=setTimeout(()=>ac.abort(),45000);try{let r=await fetcher(BASE+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+key,Accept:'application/json',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,redirect:'error',signal:ac.signal});if(!r.ok)return {error:r.status===403?await deniedReason(r):fail(r.status),status:r.status>=400&&r.status<500?r.status:502};let raw=await r.text();if(raw.length>1000000)return {error:'Ответ шлюза превышает предел.',status:502};let d=JSON.parse(raw);return {data:d,status:200}}catch(e){return {error:e.name==='AbortError'?'Тайм-аут IishkoAI (45 с).':'Не удалось связаться с IishkoAI.',status:502}}finally{clearTimeout(timeout)}}
 function usage(d){let u=d?.usage||{};return {prompt_tokens:bounded(u.prompt_tokens),completion_tokens:bounded(u.completion_tokens),total_tokens:bounded(u.total_tokens)}}
 const bounded=n=>Number.isSafeInteger(n)&&n>=0&&n<=10000000?n:0;
 // Public GitHub skill discovery: no tokens, no scripts, no arbitrary URLs.
@@ -75,7 +93,7 @@ async function api(request,env,fetcher){const url=new URL(request.url);if(url.pa
  if(isSkill)return githubSkills(url.pathname,body,fetcher);
  if(url.pathname==='/api/models'){let r=await upstream('/models',key,null,fetcher);if(r.error)return error(r.error,r.status);if(!Array.isArray(r.data?.data))return error('Шлюз не вернул список моделей.',502);const models=[...new Set(r.data.data.map(m=>m?.id).filter(validModel).filter(x=>!x.includes(key)))].slice(0,300);return json({models})}
  if(!validModel(body.model))return error('Недопустимый идентификатор модели.',400);
- if(url.pathname==='/api/probe'){let r=await upstream('/chat/completions',key,{model:body.model,messages:[{role:'system',content:'This is a synthetic tool capability test. Call the list_files tool once with no arguments.'},{role:'user',content:'List the sample files using the tool.'}],tools:[tools[0]],tool_choice:'auto',stream:false,max_tokens:160},fetcher);if(r.error)return error(r.error,r.status);let m=r.data?.choices?.[0]?.message;let ok=Array.isArray(m?.tool_calls)&&m.tool_calls.some(c=>c?.function?.name==='list_files');return json({tool_ok:ok,usage:usage(r.data)})}
+ if(url.pathname==='/api/probe'){let r=await upstream('/chat/completions',key,{model:body.model,messages:[{role:'system',content:'This is a synthetic tool capability test. Call the list_files tool once with no arguments.'},{role:'user',content:'List the sample files using the tool.'}],tools:[tools[0]],tool_choice:'auto',stream:false,max_tokens:512},fetcher);if(r.error)return error(r.error,r.status);let m=r.data?.choices?.[0]?.message;let ok=Array.isArray(m?.tool_calls)&&m.tool_calls.some(c=>c?.function?.name==='list_files');return json({tool_ok:ok,usage:usage(r.data)})}
  if(url.pathname==='/api/plan'){
  const prompt=body.prompt,projectName=body.projectName,context=body.context||'',roles=Array.isArray(body.roles)?body.roles.filter(r=>['planner','frontend','backend','reviewer','custom'].includes(r)).slice(0,12):[];
  if(typeof prompt!=='string'||!prompt.trim()||prompt.length>4000||typeof projectName!=='string'||projectName.length>100||typeof context!=='string'||context.length>42000)return error('Недопустимый объём плана.',400);
