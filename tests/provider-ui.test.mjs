@@ -146,3 +146,35 @@ test('manifest skips redundant discovery and empty reply resumes only once with 
  await assert.rejects(()=>c.runLive(t,new AbortController().signal),/empty/);
  assert.equal(requests.length,2);assert.equal(t.patches.length,1);assert.match(requests[0].messages[0].content,/Текущий список безопасных файлов.*fixture.py/);assert.match(requests[1].messages.at(-1).content,/уже предложенных файлов/);
 });
+
+test('sequential stage requires a real completion receipt with every expected artifact',()=>{
+ const c=vm.createContext({hasSecret:()=>false});
+ vm.runInContext(source.slice(source.indexOf('function stageNeedsReceipt('),source.indexOf('function compactManifest(')),c);
+ const t={pipeline:'p',pipelineStage:'backend',requiredPaths:['fixture.py','requirements.txt'],patches:[{path:'fixture.py'}]};
+ assert.match(c.stageReceipt(t,'Секция 2').error,/Нет структурированного/);
+ const receipt=(files,remaining=[])=>JSON.stringify({status:'complete',summary:'ready',files,remaining});
+ assert.match(c.stageReceipt(t,receipt(['fixture.py'])).error,/requirements.txt/);
+ assert.match(c.stageReceipt(t,receipt(['fixture.py','requirements.txt'])).error,/реально предложенные/);
+ t.patches.push({path:'requirements.txt'});
+ assert.match(c.stageReceipt(t,receipt(['fixture.py','requirements.txt'],['missing'])).error,/незавершённые/);
+ assert.equal(c.stageReceipt(t,receipt(['fixture.py','requirements.txt'])).summary,'ready');
+ t.acceptedPaths=['fixture.py'];t.patches=[{path:'requirements.txt'}];assert.equal(c.stageReceipt(t,receipt(['fixture.py','requirements.txt'])).summary,'ready');
+});
+
+test('completed stage can be reopened only before descendants have changes',()=>{
+ const t={id:'b',status:'done',mode:'live',pipeline:'p',pipelineStage:'backend',patches:[{path:'fixture.py'}],prompt:'old'},f={id:'f',status:'stopped',pipeline:'p',depends:['b'],patches:[]},last={id:'last',status:'queued',pipeline:'p',depends:['b','f'],patches:[]};
+ const p={files:{'fixture.py':'print(1)'}},dialogs=[],c=vm.createContext({S:{tasks:[t,f,last]},depIds:x=>x.depends||[],stageNeedsReceipt:()=>true,stageRequiredPaths:()=>[],project:()=>p,active:new Map(),starting:new Set(),chatCtrl:null,syncEditor:()=>true,hasSecret:()=>false,validPath:()=>true,plan:new Set(['last']),log:()=>{},persist:()=>{},render:()=>{},flash:()=>{},area:()=>'',modal:(...args)=>dialogs.push(args)});
+ vm.runInContext(source.slice(source.indexOf('function canRepairStage('),source.indexOf('function retryConflict(')),c);
+ assert.equal(c.canRepairStage(t),true);
+ f.patches=[{path:'ui.py'}];assert.equal(c.canRepairStage(t),false);f.patches=[];
+ c.repairStage('b');dialogs[0][2]({repairPrompt:'finish',requiredFiles:'fixture.py\nrequirements.txt'});
+ assert.equal(t.status,'failed');assert.equal(t.patches.length,0);assert.deepEqual(Array.from(t.acceptedPaths),['fixture.py']);assert.equal(f.status,'queued');assert.equal(last.status,'queued');assert.equal(c.plan.size,0);assert.equal(p.files['fixture.py'],'print(1)');
+});
+
+test('premature prose cannot unlock next stage; one recovery asks to finish missing files',async()=>{
+ const t={id:'b',agent:'a',project:'p',pipeline:'pipeline',pipelineStage:'backend',originalPrompt:'build fixture with deps',prompt:'create fixture and deps',patches:[{path:'fixture.py',after:'print(1)'}],requiredPaths:['fixture.py','requirements.txt'],calls:0},stats={calls:0,tokens:0},requests=[];
+ const c=vm.createContext({agent:()=>({role:'backend',description:'code'}),project:()=>({name:'demo'}),priorPipelineFiles:()=>[],depIds:()=>[],S:{settings:{perTask:5,cap:20},tasks:[t]},metaContexts:new Map(),refSnapshots:new Map(),day:()=>stats,persist:()=>{},log:()=>{},isModal:true,route:'working',wait:async()=>{},patchDiagnostics:()=>[],modelFor:()=> 'mock-code',api:async(path,b)=>{requests.push(structuredClone(b));return {message:{content:requests.length===1?'Section two':JSON.stringify({status:'complete',summary:'done',files:['fixture.py'],remaining:[]})}}},hasSecret:()=>false,DOMException,JSON});
+ vm.runInContext(source.slice(source.indexOf('async function requestWithCooldown('),source.indexOf('async function start(')),c);
+ await assert.rejects(()=>c.runLive(t,new AbortController().signal),/requirements.txt/);
+ assert.equal(requests.length,2);assert.equal(t.patches.length,1);assert.match(requests[1].messages.at(-1).content,/Этап нельзя принять/);
+});

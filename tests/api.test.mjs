@@ -166,3 +166,15 @@ test('empty reply has bounded recovery code, invalid tool is not retriable as em
  const filtered=createHandler(async()=>Response.json({choices:[{finish_reason:'content_filter',message:{content:null}}]}));
  r=await filtered.fetch(req('/api/chat',b));assert.equal(r.status,502);assert.equal((await r.json()).code,undefined);
 });
+
+test('new sequential plan requests require disjoint output artifacts, legacy plans remain readable',async()=>{
+ const plan={summary:'Plan',backend:'Backend',frontend:'UI',reviewer:'Test',final:'Audit',skills:{backend:[],frontend:[],reviewer:[],planner:[]}};
+ const body={model:'mock-code',prompt:'Synthetic fixture',projectName:'Demo',context:'Rules',roles:['planner','backend','frontend','reviewer'],workflow:'sequential',completionContract:true,skillCatalog:[],files:[]};
+ let result=plan;
+ const w=createHandler(async()=>Response.json({choices:[{message:{content:JSON.stringify(result)}}]}));
+ assert.equal((await w.fetch(req('/api/plan',body))).status,502);
+ result={...plan,deliverables:{backend:['fixture.py'],frontend:['ui.py'],reviewer:['tests/test_fixture.py']}};
+ let r=await w.fetch(req('/api/plan',body));assert.equal(r.status,200);assert.deepEqual((await r.json()).plan.deliverables,result.deliverables);
+ result={...plan,deliverables:{backend:['fixture.py'],frontend:['fixture.py'],reviewer:[]}};assert.equal((await w.fetch(req('/api/plan',body))).status,502);
+ result={...plan,deliverables:{backend:['../fixture.py'],frontend:[],reviewer:[]}};assert.equal((await w.fetch(req('/api/plan',body))).status,502);
+});
