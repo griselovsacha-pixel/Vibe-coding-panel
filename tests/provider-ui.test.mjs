@@ -45,8 +45,8 @@ test('unknown future text model is used only if present; image-only key cannot s
 
 test('coding task cannot report success when model has not actually proposed a file',async()=>{
  const task={id:'x',agent:'a',project:'p',prompt:'write file',patches:[],calls:0},stats={calls:0,tokens:0};
- const c=vm.createContext({agent:()=>({role:'backend',description:'code'}),project:()=>({name:'demo'}),depIds:()=>[],S:{settings:{perTask:3,cap:20},tasks:[task]},metaContexts:new Map(),refSnapshots:new Map(),day:()=>stats,persist:()=>{},log:()=>{},isModal:true,route:'working',modelFor:()=> 'mock-code',api:async()=>({message:{content:'Работа якобы готова'}}),hasSecret:()=>false,DOMException,JSON});
- vm.runInContext(source.slice(source.indexOf('function refreshRunProgress('),source.indexOf('async function start(')),c);
+ const c=vm.createContext({agent:()=>({role:'backend',description:'code'}),project:()=>({name:'demo'}),depIds:()=>[],S:{settings:{perTask:3,cap:20},tasks:[task]},metaContexts:new Map(),refSnapshots:new Map(),day:()=>stats,persist:()=>{},log:()=>{},isModal:true,route:'working',wait:async()=>{},modelFor:()=> 'mock-code',api:async()=>({message:{content:'Работа якобы готова'}}),hasSecret:()=>false,DOMException,JSON});
+ vm.runInContext(source.slice(source.indexOf('async function requestWithCooldown('),source.indexOf('async function start(')),c);
  await assert.rejects(()=>c.runLive(task,new AbortController().signal),/не предложил ни одного файла/);
  assert.equal(task.patches.length,0);
 });
@@ -56,4 +56,16 @@ test('partial review keeps incomplete status and blocks conflict overwrite',()=>
  vm.runInContext(source.slice(source.indexOf('function apply('),source.indexOf('function schedulePump(')),c);
  p.files[path]='other';c.apply('x',true);assert.equal(p.files[path],'other');assert.equal(t.patches.length,1);
  p.files[path]='old';c.apply('x',true);assert.equal(p.files[path],'new');assert.equal(t.status,'failed');assert.equal(t.patches.length,0);assert.equal(p.history.length,1);
+});
+
+test('429 pauses once, resumes with same proposed files and respects cancellation',async()=>{
+ const notes=[],waits=[],t={id:'test',patches:[{path:'fixture.py',after:'print(1)'}]},signal=new AbortController().signal;
+ const c=vm.createContext({log:(...v)=>notes.push(v),persist:()=>{},refreshRunProgress:()=>{},wait:async()=>{},Error});
+ vm.runInContext(source.slice(source.indexOf('async function requestWithCooldown('),source.indexOf('function refreshRunProgress(')),c);
+ let n=0;const limited=Object.assign(Error('limited'),{status:429,retryAfter:7});
+ const result=await c.requestWithCooldown(t,async()=>{if(++n===1)throw limited;return 'ok'},signal,async ms=>{waits.push(ms);assert.equal(t.patches[0].after,'print(1)');assert.match(t.note,/ожидание лимита/);});
+ assert.equal(result,'ok');assert.equal(n,2);assert.deepEqual(waits,[7000]);assert.equal(t.rateRetryUsed,true);
+ await assert.rejects(()=>c.requestWithCooldown(t,async()=>{n++;throw limited},signal,async()=>{throw Error('must not wait twice')}),/limited/);assert.equal(n,3);
+ const stopped={id:'stop',patches:[]};await assert.rejects(()=>c.requestWithCooldown(stopped,async()=>{throw limited},signal,async()=>{throw new DOMException('Aborted','AbortError')}),e=>e.name==='AbortError');
+ const long={id:'long',patches:[]};await assert.rejects(()=>c.requestWithCooldown(long,async()=>{throw Object.assign(Error('long'),{status:429,retryAfter:3600})},signal,async()=>{throw Error('must not shorten Retry-After')}),/long/);
 });

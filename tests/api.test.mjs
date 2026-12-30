@@ -123,3 +123,18 @@ test('provider tool calls must be complete, unique, allowed and secret-free',asy
   const r=await w.fetch(req('/api/chat',{model:'mock-code',messages:[{role:'user',content:'sample'}]}));assert.equal(r.status,502);assert.equal((await r.json()).message,undefined);
  }
 });
+
+test('provider 429 exposes only bounded classification and Retry-After',async()=>{
+ const w=createHandler(async()=>new Response(JSON.stringify({error:'Все каналы под лимитом. Запрос не выполнялся. '+key}),{status:429,headers:{'Retry-After':'73'}}));
+ const r=await w.fetch(req('/api/probe',{model:'mock-code'}));const d=await r.json();
+ assert.equal(r.status,429);assert.equal(r.headers.get('retry-after'),'73');assert.equal(d.retry_after,73);assert.equal(d.reason,'channels_busy');assert.ok(!JSON.stringify(d).includes(key));
+});
+test('shared provider gate serializes all requests, spaces starts, observes cooldown and cancellation',async()=>{
+ let time=1000,starts=[],inFlight=0,peak=0;
+ const w=createHandler(async (url,opt)=>{starts.push(time);peak=Math.max(peak,++inFlight);await Promise.resolve();inFlight--;return starts.length===2?new Response('limited',{status:429,headers:{'Retry-After':'60'}}):Response.json({data:[{id:'mock-code'}]})},{pace:true,gateOptions:{clock:()=>time,sleep:async ms=>{time+=ms}}});
+ const [a,b,c]=await Promise.all([w.fetch(req('/api/models')),w.fetch(req('/api/models')),w.fetch(req('/api/models'))]);
+ assert.equal(a.status,200);assert.equal(b.status,429);assert.equal(c.status,429);assert.equal((await c.json()).reason,'cooldown');assert.deepEqual(starts,[1000,6000]);assert.equal(peak,1);
+ time+=59999;assert.equal((await w.fetch(req('/api/models'))).status,429);assert.equal(starts.length,2);
+ time+=1;assert.equal((await w.fetch(req('/api/models'))).status,200);assert.equal(starts.length,3);
+ const controller=new AbortController();controller.abort();const aborted=new Request(base+'/api/models',{method:'POST',headers:auth,body:'{}',signal:controller.signal});assert.equal((await w.fetch(aborted)).status,499);assert.equal(starts.length,3);
+});
