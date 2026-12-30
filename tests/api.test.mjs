@@ -156,3 +156,13 @@ test('output cutoff is typed for bounded recovery, not a successful partial tool
  const w=createHandler(async(url,opt)=>{assert.ok(JSON.parse(opt.body).tools.some(x=>x.function.name==='append_file'));return Response.json({choices:[{finish_reason:'length',message:{content:'unfinished'}}],usage:{total_tokens:123}})});
  const r=await w.fetch(req('/api/chat',{model:'mock-code',incremental:true,messages:[{role:'user',content:'Fixture'}]}));const d=await r.json();assert.equal(r.status,502);assert.equal(d.code,'output_limit');assert.equal(d.usage.total_tokens,123);assert.ok(!d.message);
 });
+
+test('empty reply has bounded recovery code, invalid tool is not retriable as empty',async()=>{
+ const b={model:'mock-code',messages:[{role:'user',content:'Write fixture'}]};
+ const empty=createHandler(async()=>Response.json({choices:[{finish_reason:'stop',message:{content:null}}],usage:{total_tokens:5}}));
+ let r=await empty.fetch(req('/api/chat',b));assert.equal(r.status,502);const d=await r.json();assert.equal(d.code,'empty_reply');assert.equal(d.usage.total_tokens,5);
+ const invalid=createHandler(async()=>Response.json({choices:[{message:{content:null,tool_calls:[{type:'function',id:'x',function:{name:'unknown_tool',arguments:'{}'}}]}}]}));
+ r=await invalid.fetch(req('/api/chat',b));assert.equal(r.status,502);assert.equal((await r.json()).code,undefined);
+ const filtered=createHandler(async()=>Response.json({choices:[{finish_reason:'content_filter',message:{content:null}}]}));
+ r=await filtered.fetch(req('/api/chat',b));assert.equal(r.status,502);assert.equal((await r.json()).code,undefined);
+});

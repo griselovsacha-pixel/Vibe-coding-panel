@@ -112,3 +112,37 @@ test('output exhaustion retries once with a smaller section and retains context,
  vm.runInContext(source.slice(source.indexOf('async function requestWithCooldown('),source.indexOf('async function start(')),c);
  await assert.rejects(()=>c.runLive(t,new AbortController().signal),/output cut/);assert.equal(body.length,2);assert.match(body[1].messages.at(-1).content,/ОДИН вызов/);assert.equal(stats.calls,2);assert.equal(t.outputRecoveryUsed,true);
 });
+
+test('same invalid proposal is stopped at third attempt without losing draft, distinct fixes progress',()=>{
+ const c=vm.createContext({Error});
+ vm.runInContext(source.slice(source.indexOf('function createProgressGuard('),source.indexOf('async function runLive(')),c);
+ const guard=c.createProgressGuard(),args={path:'fixture.py',content:'broken'};
+ const invalid={staged:true,path:'fixture.py',diagnostics:[{line:1,message:'syntax',source:'bad'}]};
+ assert.equal(guard('propose_file',args,invalid),'');
+ assert.match(guard('propose_file',args,invalid),/Повторилась/);
+ assert.throws(()=>guard('propose_file',args,invalid),/повторяет одну/);
+ const fixed=c.createProgressGuard();
+ fixed('propose_file',args,invalid);
+ assert.equal(fixed('propose_file',{...args,content:'ok'},{staged:true,path:'fixture.py',diagnostics:[]}), '');
+ assert.equal(fixed('propose_file',args,invalid),'');
+});
+
+test('identical writes are not proposals; line-specific diagnostic and correction preserve other lines',()=>{
+ const path='fixture.py',previous='print(1)\n',t={id:'x',mode:'live',patches:[]};
+ const c=vm.createContext({contexts:new Map([['x',{[path]:previous}]]),S:{tasks:[]},depIds:()=>[],projection:t=>Object.assign({[path]:previous},Object.fromEntries(t.patches.map(x=>[x.path,x.after]))),safeFile:()=>true,fits:()=>true,log:()=>{}});
+ vm.runInContext(readFileSync(new URL('../ui/vendor/python-syntax-1.1.18.js',import.meta.url),'utf8'),c);
+ vm.runInContext(source.slice(source.indexOf('function replaceLineRange('),source.indexOf('function tool(')),c);
+ const unchanged=c.stagePatch(t,path,previous);assert.equal(unchanged.unchanged,true);assert.equal(t.patches.length,0);
+ let result=c.stagePatch(t,path,'def bad():\n    if x:\n    print(2)\n');assert.equal(result.diagnostics[0].line,3);assert.equal(result.diagnostics[0].source,'    print(2)');
+ result=c.stagePatch(t,path,'        print(2)', 'indent',3,3);
+ assert.equal(result.diagnostics.length,0);assert.equal(t.patches[0].after,'def bad():\n    if x:\n        print(2)\n');
+ const result2=c.stagePatch(t,path,previous);assert.equal(result2.reverted,true);assert.equal(t.patches.length,0);
+});
+
+test('manifest skips redundant discovery and empty reply resumes only once with same draft',async()=>{
+ const t={id:'t',agent:'a',project:'p',prompt:'fixture',patches:[{path:'fixture.py',after:'print(1)'}],calls:0},stats={calls:0,tokens:0},requests=[];
+ const c=vm.createContext({agent:()=>({role:'backend',description:'code'}),project:()=>({name:'demo'}),projection:()=>({'fixture.py':'print(1)'}),projectFilePage:()=>({files:[{path:'fixture.py',size:8}],total:1}),depIds:()=>[],S:{settings:{perTask:5,cap:20},tasks:[t]},metaContexts:new Map(),refSnapshots:new Map(),day:()=>stats,persist:()=>{},log:()=>{},isModal:true,route:'working',wait:async()=>{},patchDiagnostics:()=>[],modelFor:()=> 'mock-code',api:async(path,b)=>{requests.push(structuredClone(b));throw Object.assign(Error('empty'),{status:502,code:'empty_reply',usage:{total_tokens:2}})},hasSecret:()=>false,DOMException,JSON});
+ vm.runInContext(source.slice(source.indexOf('async function requestWithCooldown('),source.indexOf('async function start(')),c);
+ await assert.rejects(()=>c.runLive(t,new AbortController().signal),/empty/);
+ assert.equal(requests.length,2);assert.equal(t.patches.length,1);assert.match(requests[0].messages[0].content,/Текущий список безопасных файлов.*fixture.py/);assert.match(requests[1].messages.at(-1).content,/уже предложенных файлов/);
+});
